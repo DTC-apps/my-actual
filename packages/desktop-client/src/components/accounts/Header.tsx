@@ -73,7 +73,7 @@ type AccountHeaderProps = {
   showExtraBalances: boolean;
   showReconciled: boolean;
   showEmptyMessage: boolean;
-  balanceQuery: ComponentProps<typeof ReconcilingMessage>['balanceQuery'];
+  balanceQuery: ComponentProps<typeof Balances>['balanceQuery'];
   reconcileAmount?: number | null;
   isFiltered: boolean;
   filteredAmount?: number | null;
@@ -88,6 +88,7 @@ type AccountHeaderProps = {
   >['onShow'];
   onDoneReconciling: ComponentProps<typeof ReconcilingMessage>['onDone'];
   onMakePayment: () => void;
+  onExitReconciling: ComponentProps<typeof ReconcilingMessage>['onExit'];
   onCreateReconciliationTransaction: ComponentProps<
     typeof ReconcilingMessage
   >['onCreateTransaction'];
@@ -162,6 +163,7 @@ export function AccountHeader({
   onAddTransaction,
   onShowTransactions,
   onDoneReconciling,
+  onExitReconciling,
   onCreateReconciliationTransaction,
   onMakePayment,
   onToggleExtraBalances,
@@ -606,11 +608,12 @@ export function AccountHeader({
           />
         )}
       </View>
-      {reconcileAmount != null && (
+      {reconcileAmount != null && account && (
         <ReconcilingMessage
           targetBalance={reconcileAmount}
-          balanceQuery={balanceQuery}
+          accountId={account.id}
           onDone={onDoneReconciling}
+          onExit={onExitReconciling}
           onCreateTransaction={onCreateReconciliationTransaction}
         />
       )}
