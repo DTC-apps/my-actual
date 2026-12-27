@@ -24,6 +24,7 @@ import {
   getValidOps,
   unparse,
 } from '@actual-app/core/shared/rules';
+import { normalizeTagName } from '@actual-app/core/shared/tags';
 import { titleFirst } from '@actual-app/core/shared/util';
 import type { IntegerAmount } from '@actual-app/core/shared/util';
 import type { RuleConditionEntity } from '@actual-app/core/types/models';
@@ -34,13 +35,19 @@ import {
 } from 'date-fns';
 
 import { TagMultiAutocomplete } from '#components/autocomplete/TagMultiAutocomplete';
-import { AmountInput } from '#components/util/AmountInput';
+import { AmountInput, BetweenAmountInput } from '#components/util/AmountInput';
+import { BetweenDateInput } from '#components/util/BetweenDateInput';
+import {
+  normalizeAmountRange,
+  normalizeDateRange,
+} from '#components/util/betweenRange';
 import { GenericInput } from '#components/util/GenericInput';
 import { useAccounts } from '#hooks/useAccounts';
 import { useCategories } from '#hooks/useCategories';
 import { useDateFormat } from '#hooks/useDateFormat';
 import { useFormat } from '#hooks/useFormat';
 import { usePayees } from '#hooks/usePayees';
+import { useSyncedPref } from '#hooks/useSyncedPref';
 import { useTransactionFilters } from '#hooks/useTransactionFilters';
 import { mapField } from '#util/rule';
 
@@ -67,6 +74,10 @@ type AmountInputRef = HTMLInputElement & {
 let isDatepickerClick = false;
 
 const PARSE_REFERENCE_DATE = new Date(0);
+
+// Menu item that filters to transactions carrying the "new imports" tag set in
+// Settings. Prefixed so it can't clash with a filter field name.
+const REVIEW_IMPORTS_ITEM = '__review-imports';
 
 const filterFields = [
   'date',
@@ -124,7 +135,12 @@ function ConfigureField<T extends RuleConditionEntity>({
   }, [subfield]);
 
   const type = FIELD_TYPES.get(field);
-  let ops = getValidOps(field).filter(op => op !== 'isbetween');
+  const isBetweenOp = (op: T['op']) => op === 'isbetween';
+  // Ranges aren't offered on the inflow/outflow subfields, matching the rules
+  // editor (see `ConditionsList` in `RuleEditor`)
+  let ops = getValidOps(field).filter(
+    op => !isBetweenOp(op) || !(fieldOptions?.inflow || fieldOptions?.outflow),
+  );
 
   // Month and year fields are quite hacky right now! Figure out how
   // to clean this up later
@@ -146,6 +162,13 @@ function ConfigureField<T extends RuleConditionEntity>({
     }
     return value;
   }, [value, field, subfield, dateFormat]);
+
+  // The reducer seeds `{ num1, num2 }` when the op is selected, but guard
+  // against a value that hasn't been converted yet (e.g. a hand-edited filter).
+  // Submitting goes through the same values, so the range that is saved can't
+  // drift from the one the inputs show.
+  const betweenAmountValue = normalizeAmountRange(value);
+  const betweenDateValue = normalizeDateRange(value);
 
   // For ops that filter based on IDs
   const isIdOp = (op: T['op']) =>
@@ -366,7 +389,13 @@ function ConfigureField<T extends RuleConditionEntity>({
               onChange={sub => {
                 setSubfield(sub);
 
-                if (sub === 'month' || sub === 'year') {
+                if (
+                  sub === 'month' ||
+                  sub === 'year' ||
+                  // `isbetween` isn't offered for inflow/outflow amounts
+                  (isBetweenOp(op) &&
+                    (sub === 'amount-inflow' || sub === 'amount-outflow'))
+                ) {
                   dispatch({ type: 'set-op', op: 'is' });
                 }
               }}
@@ -449,7 +478,12 @@ function ConfigureField<T extends RuleConditionEntity>({
           let submitValue = value;
           let storableField = field;
 
-          if (field === 'amount' && inputRef.current) {
+          if (isBetweenOp(op) && (type === 'date' || type === 'number')) {
+            // Keep what is submitted in step with what the range inputs show
+            submitValue = (
+              type === 'date' ? betweenDateValue : betweenAmountValue
+            ) as typeof value;
+          } else if (field === 'amount' && inputRef.current) {
             try {
               if (inputRef.current.getCurrentAmount) {
                 submitValue = inputRef.current.getCurrentAmount();
@@ -483,7 +517,16 @@ function ConfigureField<T extends RuleConditionEntity>({
           });
         }}
       >
-        {field === 'amount' && (
+        {field === 'amount' && isBetweenOp(op) && (
+          <View style={{ marginTop: 10 }}>
+            <BetweenAmountInput
+              defaultValue={betweenAmountValue}
+              zeroSign="+"
+              onChange={v => dispatch({ type: 'set-value', value: v })}
+            />
+          </View>
+        )}
+        {field === 'amount' && !isBetweenOp(op) && (
           <AmountInput
             ref={inputRef}
             value={typeof value === 'number' ? value : 0}
@@ -495,7 +538,17 @@ function ConfigureField<T extends RuleConditionEntity>({
             onUpdate={v => dispatch({ type: 'set-value', value: v })}
           />
         )}
+        {field === 'date' && isBetweenOp(op) && (
+          <View style={{ marginTop: 10 }}>
+            <BetweenDateInput
+              value={betweenDateValue}
+              dateFormat={dateFormat}
+              onChange={v => dispatch({ type: 'set-value', value: v })}
+            />
+          </View>
+        )}
         {field !== 'amount' &&
+          !isBetweenOp(op) &&
           type !== 'boolean' &&
           (field !== 'notes' || !isTagOp(op)) &&
           (field !== 'payee' || !isIdOp(op)) &&
@@ -577,6 +630,11 @@ type FilterButtonProps<T extends RuleConditionEntity> = {
   exclude?: string[];
   /** If both are provided, `include` acts as the allowlist before `exclude` is applied. */
   include?: string[];
+  /**
+   * Offer a one-click filter for transactions tagged by imports (the tag set
+   * in Settings > Importing). Hidden while no tag is set.
+   */
+  showReviewImportsFilter?: boolean;
 };
 
 /**
@@ -606,9 +664,14 @@ export function FilterButton<T extends RuleConditionEntity>({
   hover,
   exclude,
   include,
+  showReviewImportsFilter = false,
 }: FilterButtonProps<T>) {
   const { t } = useTranslation();
   const filters = useTransactionFilters();
+  const [importedTransactionsTag] = useSyncedPref('imported-transactions-tag');
+  const reviewImportsTag = showReviewImportsFilter
+    ? normalizeTagName(importedTransactionsTag)
+    : null;
   const triggerRef = useRef<HTMLDivElement>(null);
   const dateFormat = useDateFormat() || 'MM/dd/yyyy';
 
@@ -718,11 +781,25 @@ export function FilterButton<T extends RuleConditionEntity>({
     .filter(([field]) => shouldShowFilterField(field, include, exclude))
     .sort((a, b) => a[0].localeCompare(b[0]));
 
-  const filterMenuItems: ComponentProps<typeof Menu>['items'] =
-    visibleFilterFields.map(([name, text]) => ({
+  const filterMenuItems: ComponentProps<typeof Menu>['items'] = [];
+
+  if (reviewImportsTag) {
+    filterMenuItems.push(
+      {
+        name: REVIEW_IMPORTS_ITEM,
+        text: t('To review (#{{tag}})', { tag: reviewImportsTag }),
+        tooltip: t('New imported transactions that still have the tag'),
+      },
+      Menu.line,
+    );
+  }
+
+  filterMenuItems.push(
+    ...visibleFilterFields.map(([name, text]) => ({
       name,
       text: titleFirst(text),
-    }));
+    })),
+  );
 
   if (shouldShowFilterField('saved', include, exclude)) {
     filterMenuItems.push(Menu.line);
@@ -770,6 +847,17 @@ export function FilterButton<T extends RuleConditionEntity>({
       >
         <Menu
           onMenuSelect={name => {
+            if (name === REVIEW_IMPORTS_ITEM && reviewImportsTag) {
+              dispatch({ type: 'close' });
+              const cond = {
+                field: 'notes',
+                op: 'hasTags',
+                value: `#${reviewImportsTag}`,
+                type: 'string',
+              } satisfies RuleConditionEntity;
+              onApply(cond as T);
+              return;
+            }
             dispatch({ type: 'configure', field: name as string });
           }}
           items={filterMenuItems}

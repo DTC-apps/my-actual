@@ -35,6 +35,7 @@ import type {
 } from '@actual-app/core/types/models';
 import { format as formatDate } from 'date-fns';
 
+import { hasSyncedBalance } from '#accounts/reconciliation';
 import { isAccountFailedSync } from '#accounts/syncStatus';
 import { AnimatedRefresh } from '#components/AnimatedRefresh';
 import { Search } from '#components/common/Search';
@@ -54,6 +55,7 @@ import { useSyncServerStatus } from '#hooks/useSyncServerStatus';
 import type { TableRef } from './Account';
 import { Balances } from './Balance';
 import { BalanceHistoryGraph } from './BalanceHistoryGraph';
+import { MakePaymentButton } from './MakePaymentButton';
 import { ReconcileMenu, ReconcilingMessage } from './Reconcile';
 
 type AccountHeaderProps = {
@@ -71,7 +73,7 @@ type AccountHeaderProps = {
   showExtraBalances: boolean;
   showReconciled: boolean;
   showEmptyMessage: boolean;
-  balanceQuery: ComponentProps<typeof ReconcilingMessage>['balanceQuery'];
+  balanceQuery: ComponentProps<typeof Balances>['balanceQuery'];
   reconcileAmount?: number | null;
   isFiltered: boolean;
   filteredAmount?: number | null;
@@ -85,6 +87,8 @@ type AccountHeaderProps = {
     typeof SelectedTransactionsButton
   >['onShow'];
   onDoneReconciling: ComponentProps<typeof ReconcilingMessage>['onDone'];
+  onMakePayment: () => void;
+  onExitReconciling: ComponentProps<typeof ReconcilingMessage>['onExit'];
   onCreateReconciliationTransaction: ComponentProps<
     typeof ReconcilingMessage
   >['onCreateTransaction'];
@@ -97,6 +101,7 @@ type AccountHeaderProps = {
   onImport: () => void;
   onMenuSelect: AccountMenuProps['onMenuSelect'];
   onReconcile: ComponentProps<typeof ReconcileMenu>['onReconcile'];
+  onReconcileSyncedBalances: () => void;
   onBatchEdit: ComponentProps<typeof SelectedTransactionsButton>['onEdit'];
   onRunRules: ComponentProps<typeof SelectedTransactionsButton>['onRunRules'];
   onBatchDelete: ComponentProps<typeof SelectedTransactionsButton>['onDelete'];
@@ -109,6 +114,9 @@ type AccountHeaderProps = {
   onBatchUnlinkSchedule: ComponentProps<
     typeof SelectedTransactionsButton
   >['onUnlinkSchedule'];
+  onBatchMarkReviewed: ComponentProps<
+    typeof SelectedTransactionsButton
+  >['onMarkReviewed'];
   onApplyFilter: (filter: RuleConditionEntity) => void;
 } & Pick<
   ComponentProps<typeof SelectedTransactionsButton>,
@@ -155,7 +163,9 @@ export function AccountHeader({
   onAddTransaction,
   onShowTransactions,
   onDoneReconciling,
+  onExitReconciling,
   onCreateReconciliationTransaction,
+  onMakePayment,
   onToggleExtraBalances,
   onSaveName,
   saveNameError,
@@ -163,11 +173,13 @@ export function AccountHeader({
   onImport,
   onMenuSelect,
   onReconcile,
+  onReconcileSyncedBalances,
   onBatchDelete,
   onBatchDuplicate,
   onBatchEdit,
   onBatchLinkSchedule,
   onBatchUnlinkSchedule,
+  onBatchMarkReviewed,
   onCreateRule,
   onApplyFilter,
   onUpdateFilter,
@@ -205,6 +217,10 @@ export function AccountHeader({
     // All accounts - check for any syncable account
     canSync = !!accounts.find(account => !!account.account_id) && isUsingServer;
   }
+
+  const canReconcileSyncedBalances =
+    accountId === 'offbudget' &&
+    accounts.some(account => !!account.offbudget && hasSyncedBalance(account));
 
   // Only show the ability to make linked transfers on multi-account views.
   const showMakeTransfer = !account;
@@ -350,6 +366,17 @@ export function AccountHeader({
             </Button>
           )}
 
+          {canReconcileSyncedBalances && (
+            <Button variant="bare" onPress={onReconcileSyncedBalances}>
+              <SvgLockClosed
+                width={13}
+                height={13}
+                style={{ marginRight: 4 }}
+              />{' '}
+              <Trans>Reconcile to synced balances</Trans>
+            </Button>
+          )}
+
           {account && !account.closed && (
             <Button variant="bare" onPress={onImport}>
               <SvgDownloadThickBottom
@@ -361,6 +388,10 @@ export function AccountHeader({
             </Button>
           )}
 
+          {account && (
+            <MakePaymentButton account={account} onPaid={onMakePayment} />
+          )}
+
           {!showEmptyMessage && (
             <Button variant="bare" onPress={onAddTransaction}>
               <SvgAdd width={10} height={10} style={{ marginRight: 3 }} />
@@ -369,7 +400,7 @@ export function AccountHeader({
           )}
           <View style={{ flexShrink: 0 }}>
             {/* @ts-expect-error fix me */}
-            <FilterButton onApply={onApplyFilter} />
+            <FilterButton onApply={onApplyFilter} showReviewImportsFilter />
           </View>
           <View style={{ flex: 1 }} />
 
@@ -393,6 +424,7 @@ export function AccountHeader({
               onRunRules={onRunRules}
               onLinkSchedule={onBatchLinkSchedule}
               onUnlinkSchedule={onBatchUnlinkSchedule}
+              onMarkReviewed={onBatchMarkReviewed}
               onCreateRule={onCreateRule}
               onSetTransfer={onSetTransfer}
               onScheduleAction={onScheduleAction}
@@ -576,11 +608,12 @@ export function AccountHeader({
           />
         )}
       </View>
-      {reconcileAmount != null && (
+      {reconcileAmount != null && account && (
         <ReconcilingMessage
           targetBalance={reconcileAmount}
-          balanceQuery={balanceQuery}
+          accountId={account.id}
           onDone={onDoneReconciling}
+          onExit={onExitReconciling}
           onCreateTransaction={onCreateReconciliationTransaction}
         />
       )}

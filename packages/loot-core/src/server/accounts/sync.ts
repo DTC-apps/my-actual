@@ -20,6 +20,7 @@ import {
 } from '#server/util/custom-sync-mapping';
 import * as monthUtils from '#shared/months';
 import { q } from '#shared/query';
+import { extractTagsFromText, normalizeTagName } from '#shared/tags';
 import {
   makeChild as makeChildTransaction,
   recalculateSplit,
@@ -34,6 +35,7 @@ import type {
   BankSyncResponse,
   TransactionEntity,
 } from '#types/models';
+import type { SyncedPrefs } from '#types/prefs';
 
 import { getStartingBalancePayee } from './payees';
 import { title } from './title';
@@ -357,9 +359,18 @@ async function downloadAkahuTransactions(
   return retVal;
 }
 
+function getImportPending(id: string): Promise<boolean> {
+  return aqlQuery(
+    q('preferences')
+      .filter({ id: `sync-import-pending-${id}` })
+      .select('value'),
+  ).then(data => String(data?.data?.[0]?.value ?? 'true') === 'true');
+}
+
 async function downloadEnableBankingTransactions(
   acctId: string,
   since: string,
+  importPending: boolean,
   aspspName?: string,
 ) {
   const userToken = await asyncStorage.getItem('user-token');
@@ -373,6 +384,7 @@ async function downloadEnableBankingTransactions(
       accountId: acctId,
       startDate: since,
       aspspName,
+      importPending,
     },
     {
       'X-ACTUAL-TOKEN': userToken,
@@ -393,7 +405,9 @@ async function downloadEnableBankingTransactions(
   return {
     transactions: all,
     accountBalance: balances,
-    startingBalance,
+    // `null` when the bank reported no balance. Normalize a missing field to
+    // the same, so the strict null checks downstream cover both.
+    startingBalance: startingBalance ?? null,
   };
 }
 
@@ -520,11 +534,7 @@ async function normalizeBankSyncTransactions(transactions, acctId) {
         .filter({ id: `custom-sync-mappings-${acctId}` })
         .select('value'),
     ).then(data => data?.data?.[0]?.value),
-    aqlQuery(
-      q('preferences')
-        .filter({ id: `sync-import-pending-${acctId}` })
-        .select('value'),
-    ).then(data => String(data?.data?.[0]?.value ?? 'true') === 'true'),
+    getImportPending(acctId),
     aqlQuery(
       q('preferences')
         .filter({ id: `sync-import-notes-${acctId}` })
@@ -636,6 +646,31 @@ export type ReconcileTransactionsResult = {
   }>;
 };
 
+// Appends `#tag` to the notes, unless the notes already carry that tag.
+export function addTagToNotes(
+  notes: string | null | undefined,
+  tag: string,
+): string {
+  const existing = notes?.trimEnd() ?? '';
+  if (extractTagsFromText(existing).includes(tag)) {
+    return existing;
+  }
+  return existing.trim() ? `${existing} #${tag}` : `#${tag}`;
+}
+
+// The tag to add to transactions newly created by an import (bank sync or
+// file import), or null when the budget doesn't tag them.
+async function getImportedTransactionsTag(): Promise<string | null> {
+  const value = await aqlQuery(
+    q('preferences')
+      .filter({
+        id: 'imported-transactions-tag' satisfies keyof SyncedPrefs,
+      })
+      .select('value'),
+  ).then(data => data?.data?.[0]?.value);
+  return normalizeTagName(value);
+}
+
 export async function reconcileTransactions(
   acctId,
   transactions,
@@ -655,6 +690,7 @@ export async function reconcileTransactions(
   const added = [];
   const updatedPreview = [];
   const existingPayeeMap = new Map<string, string>();
+  const importedTag = await getImportedTransactionsTag();
 
   const {
     payeesToCreate,
@@ -768,6 +804,11 @@ export async function reconcileTransactions(
         id: uuidv4(),
         category: trans.category || null,
         cleared: trans.cleared ?? defaultCleared,
+        // Only transactions created here are tagged; ones matched to an
+        // existing transaction above are left as they are.
+        notes: importedTag
+          ? addTagToNotes(newTrans.notes, importedTag)
+          : newTrans.notes,
       };
 
       if (subtransactions && subtransactions.length > 0) {
@@ -1143,9 +1184,7 @@ async function processBankSyncDownload(
       balanceToUse = customStartingBalance;
     } else if (acctRow.account_sync_source === 'simpleFin') {
       const previousBalance = transactions.reduce((total, trans) => {
-        return (
-          total - parseInt(trans.transactionAmount.amount.replace('.', ''))
-        );
+        return total - amountToInteger(trans.transactionAmount.amount);
       }, currentBalance);
       balanceToUse = previousBalance;
     } else if (acctRow.account_sync_source === 'pluggyai') {
@@ -1155,12 +1194,11 @@ async function processBankSyncDownload(
         currentBalance,
       );
       balanceToUse = Math.round(previousBalance);
-    } else if (acctRow.account_sync_source === 'enableBanking') {
-      const importPending = await aqlQuery(
-        q('preferences')
-          .filter({ id: `sync-import-pending-${id}` })
-          .select('value'),
-      ).then(data => String(data?.data?.[0]?.value ?? 'true') === 'true');
+    } else if (
+      acctRow.account_sync_source === 'enableBanking' &&
+      currentBalance !== null
+    ) {
+      const importPending = await getImportPending(id);
       const importable = importPending
         ? transactions
         : transactions.filter(trans => Boolean(trans.booked));
@@ -1193,15 +1231,20 @@ async function processBankSyncDownload(
     const payee = await getStartingBalancePayee();
 
     return runMutator(async () => {
-      const initialId = await db.insertTransaction({
-        account: id,
-        amount: balanceToUse,
-        category: acctRow.offbudget === 0 ? payee.category : null,
-        payee: payee.id,
-        date: startingBalanceDate,
-        cleared: true,
-        starting_balance_flag: true,
-      });
+      // Enable Banking reports no balance when the bank refuses the request;
+      // there is then nothing to derive an opening balance from.
+      const initialId =
+        balanceToUse === null
+          ? null
+          : await db.insertTransaction({
+              account: id,
+              amount: balanceToUse,
+              category: acctRow.offbudget === 0 ? payee.category : null,
+              payee: payee.id,
+              date: startingBalanceDate,
+              cleared: true,
+              starting_balance_flag: true,
+            });
 
       const result = await reconcileTransactions(id, transactions, {
         isBankSyncAccount: true,
@@ -1210,7 +1253,7 @@ async function processBankSyncDownload(
       });
       return {
         ...result,
-        added: [initialId, ...result.added],
+        added: initialId === null ? result.added : [initialId, ...result.added],
       };
     });
   }
@@ -1285,6 +1328,7 @@ export async function syncAccount(
     download = await downloadEnableBankingTransactions(
       acctId,
       syncStartDate,
+      await getImportPending(id),
       bankRow?.name,
     );
   } else {

@@ -17,6 +17,7 @@ import {
   setCategoryCarryover,
 } from './actions';
 import * as budget from './base';
+import { CategoryTemplateContext } from './category-template-context';
 import {
   dryRunCategoryTemplate,
   getNextMonthCeiling,
@@ -357,13 +358,55 @@ describe('getNextMonthCeiling', () => {
     },
   );
 
-  it('still counts the rest when a schedule has no amount', async () => {
+  it.each([
+    // Spending before the last 4 weeks of January keeps all 4 weeks counted
+    { name: 'with earlier spending', earlier: 10000, expected: 50000 },
+    // A first transaction in the last week makes that the only week
+    { name: 'without any spending', earlier: 0, expected: 200000 },
+  ])(
+    'covers this month in a weekly average: $name',
+    async ({ earlier, expected }) => {
+      await setUp({
+        food: [
+          {
+            type: 'weeklyAverage',
+            numWeeks: 4,
+            // February 2024 has 5 of these
+            weekday: 'thursday',
+            directive: 'template',
+            priority: 1,
+          },
+        ],
+      });
+      if (earlier > 0) {
+        await budgetAmount('food', earlier, '2023-12');
+        await addTransaction('food', -earlier, '2023-12-15');
+      }
+      await budgetAmount('food', 40000);
+      expect(await ceilingOf('food')).toBe(expected);
+
+      await addTransaction('food', -40000, '2024-01-30');
+      expect(await ceilingOf('food')).toBe(expected);
+
+      setToday('2024-02-01');
+      // The test setup loads actions.ts before currentDay is mocked, so it
+      // only sees a new day through the clock
+      vi.useFakeTimers({ toFake: ['Date'], now: new Date(2024, 1, 1) });
+      global.IS_TESTING = false;
+      try {
+        await overwriteTemplate({ month: NEXT_MONTH });
+      } finally {
+        global.IS_TESTING = true;
+        vi.useRealTimers();
+      }
+      await sheet.waitOnSpreadsheet();
+      expect(await getSheetValue(NEXT_SHEET, 'budget-food')).toBe(expected);
+    },
+  );
+
+  it('counts a schedule without an amount as 0, as applying does', async () => {
     await createRent();
-    await setUp({
-      fun: [monthly(80)],
-      rent: [rent],
-      bill: [{ ...rent, name: 'Deleted bill' }],
-    });
+    await setUp({ fun: [monthly(80)], rent: [rent] });
     // A schedule's rule allows its amount condition to be deleted
     const [rule] = getRules().filter(r => r.conditions.length === 3);
     await updateRule({
@@ -376,9 +419,40 @@ describe('getNextMonthCeiling', () => {
     });
 
     const result = await getNextMonthCeiling({ month: MONTH });
-    expect(result.categories.map(c => c.id)).toEqual(['fun']);
     expect(result.ceiling).toBe(8000);
-    expect(result.failed.map(({ id }) => id).sort()).toEqual(['bill', 'rent']);
+    expect(result.failed).toEqual([]);
+  });
+
+  it('leaves out a target that has passed by next month', async () => {
+    await setUp({ fun: [monthly(80)], trip: [saveBy(1200, MONTH)] });
+
+    const result = await getNextMonthCeiling({ month: MONTH });
+    expect(result.categories.map(({ id }) => id)).toEqual(['fun']);
+    expect(result.uncountedCategories).toBe(1);
+    expect(result.failed).toEqual([]);
+  });
+
+  it('still counts the rest when categories fail at different stages', async () => {
+    const average: Template = {
+      type: 'average',
+      numMonths: 3,
+      directive: 'template',
+      priority: 1,
+    };
+    await setUp({ fun: [monthly(80)], rent: [rent], food: [average] });
+    const runAverage = vi
+      .spyOn(CategoryTemplateContext, 'runAverage')
+      .mockRejectedValue(new Error('Cannot average'));
+
+    const result = await getNextMonthCeiling({ month: MONTH });
+    runAverage.mockRestore();
+    expect(result.categories.map(({ id }) => id)).toEqual(['fun']);
+    expect(result.ceiling).toBe(8000);
+    expect(result.uncountedCategories).toBe(0);
+    expect(result.failed.map(({ id, message }) => [id, message])).toEqual([
+      ['rent', 'Schedule Rent does not exist'],
+      ['food', 'Cannot average'],
+    ]);
   });
 
   it('still counts the rest when one category fails', async () => {

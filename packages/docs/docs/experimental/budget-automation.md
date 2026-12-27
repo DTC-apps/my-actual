@@ -172,6 +172,7 @@ Choose a mode (A) and the number of months back (B). This is another automation 
 
 - **Copy a previous month.** This will copy the **budget** from a previous month.
 - **Average of previous months.** This will average the **spending** from the previous number of months you choose. The average is calculated from completed months only, to ensure the amount accurately reflects actual spending behavior.
+- **Average of previous weeks.** This will average the weekly **spending** over the number of weeks you choose, then budget that amount once for every occurrence of the chosen weekday in the month. A month with five Fridays gets five weeks' worth. The weeks are the complete 7-day weeks ending the day before the month starts (or yesterday, for future months). Adjustments apply to the weekly amount.
 
 ### % of Income {#percentage}
 
@@ -300,11 +301,11 @@ There are 3 Fridays in July, but the Balance cap holds our grocery budget at 600
 
 ### Budget Indicator {#budget-indicator}
 
-After automations run, each category’s budget indicator appears as the color of its balance text. Click a balance to see its goal status at the top of the balance menu.
+After automations run, each category’s budget indicator appears as the color of its balance text. Categories whose projected budget is not yet met also show a small ring beside the balance, which fills as the category is funded. On desktop, hover over the ring to see how much of the goal is funded, or click a balance to see its goal status at the top of the balance menu.
 
-The example below shows these states: normal (no automation), empty (no automation), projected budget met (green), projected budget not met (orange), and negative balance (red).
+The example below shows these states: normal (no automation), empty (no automation), projected budget met (green), projected budget not met (yellow, with a partly filled ring), and negative balance (red).
 
-<img width="724" alt="Category balances in the normal, empty, green, orange and red states" src="/img/experimental/budget-automation-indicators@2x.webp" />
+<img width="724" alt="Category balances in the normal, empty, green, yellow with a partly filled ring, and red states" src="/img/experimental/budget-automation-indicators@2x.webp" />
 
 The goal status gives you more information about your budget and balance, including a progress bar:
 
@@ -314,9 +315,9 @@ The goal status gives you more information about your budget and balance, includ
 
 ### Long-term Goal {#long-term-goal}
 
-Long-term goals change how the budget indicator works. Instead of being based on the budgeted amount, the balance coloring will indicate how much progress you have made toward a desired target. Importantly, if you have met your projected budget for the month but are shy of your long-term goal the balance will remain orange.
+Long-term goals change how the budget indicator works. Instead of being based on the budgeted amount, the balance coloring and ring will indicate how much progress you have made toward a desired target. Importantly, if you have met your projected budget for the month but are shy of your long-term goal the balance will remain yellow.
 
-Once you hit your goal, the balance will turn green. Note that if you remove funds and fall short, it will turn orange again.
+Once you hit your goal, the balance will turn green and the ring disappears. Note that if you remove funds and fall short, it will turn yellow again.
 
 <img width="960" alt="The long-term goal form with a target of 1,500.00" src="/img/experimental/budget-automation-long-term@2x.webp" />
 
@@ -379,7 +380,7 @@ The amount is worked out as follows:
 
 - **Categories with a balance cap** count as if you spend everything left in them this month. This includes a [Refill to Cap](#refill) automation, which counts for its whole cap.
 - **Savings and schedules** ([Save by Date](#save-by-date) and [Cover Schedule](#cover-schedule)) keep the money already in the category, less any scheduled payments still due this month. If a category also has other automations and a balance cap, it counts as a category with a balance cap.
-- **Averages of past months** (see [From History](#from-history)) include the current month, because it will be a past month by then. It counts as what you have spent so far plus everything left in the category.
+- **Averages of previous months or weeks** (see [From History](#from-history)) include the current month, because it will be over by then. It counts as what you have spent so far plus everything left in the category.
 - **[% of Income](#percentage)** automations use the income received so far, so they can grow as more income arrives.
 - **Categories without an automation**, or with only a [Whatever is Left](#remainder) automation or a long-term goal, are not counted. Set money aside for these yourself.
 

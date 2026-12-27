@@ -15,6 +15,7 @@ import type { SyncedPrefs } from '#types/prefs';
 
 import { app as accountsApp } from './app';
 import {
+  addTagToNotes,
   addTransactions,
   compareFuzzyMatchCandidates,
   reconcileTransactions,
@@ -82,7 +83,142 @@ async function getAllPayees() {
   return (await db.getPayees()).filter(p => p.transfer_acct == null);
 }
 
+const IMPORTED_TAG_PREF =
+  'imported-transactions-tag' satisfies keyof SyncedPrefs;
+
+describe('addTagToNotes', () => {
+  test('tags empty notes', () => {
+    expect(addTagToNotes(null, 'new')).toBe('#new');
+    expect(addTagToNotes(undefined, 'new')).toBe('#new');
+    expect(addTagToNotes('  ', 'new')).toBe('#new');
+  });
+
+  test('appends the tag to existing notes', () => {
+    expect(addTagToNotes('Groceries ', 'new')).toBe('Groceries #new');
+  });
+
+  test('does not add the tag twice', () => {
+    expect(addTagToNotes('Groceries #new', 'new')).toBe('Groceries #new');
+  });
+
+  test('ignores escaped or similar tags', () => {
+    expect(addTagToNotes('##new', 'new')).toBe('##new #new');
+    expect(addTagToNotes('#new-old', 'new')).toBe('#new-old #new');
+  });
+});
+
 describe('Account sync', () => {
+  test('reconcile does not tag new transactions by default', async () => {
+    const { id } = await prepareDatabase();
+
+    await reconcileTransactions(id, [
+      { date: '2020-01-03', payee_name: 'New', amount: -2000, notes: 'Hi' },
+      { date: '2020-01-04', payee_name: 'Empty', amount: -3000 },
+    ]);
+
+    const transactions = await getAllTransactions();
+    expect(transactions.map(t => t.notes)).toEqual(
+      expect.arrayContaining([null, 'Hi']),
+    );
+  });
+
+  test('reconcile tags only newly added transactions with the budget tag', async () => {
+    const { id } = await prepareDatabase();
+    await db.update('preferences', {
+      id: IMPORTED_TAG_PREF,
+      value: '#just-imported',
+    });
+
+    await db.insertTransaction({
+      id: 'existing',
+      account: id,
+      amount: -1000,
+      date: '2020-01-02',
+      notes: 'Existing note',
+    });
+
+    const { added, updated } = await reconcileTransactions(id, [
+      { date: '2020-01-02', payee_name: 'Matched', amount: -1000 },
+      { date: '2020-01-03', payee_name: 'New', amount: -2000, notes: 'Hi' },
+      { date: '2020-01-04', payee_name: 'Empty', amount: -3000 },
+    ]);
+
+    expect(added).toHaveLength(2);
+    expect(updated).toHaveLength(1);
+
+    const transactions = await getAllTransactions();
+    expect(transactions.find(t => t.id === 'existing').notes).toBe(
+      'Existing note',
+    );
+    expect(transactions.find(t => t.amount === -2000).notes).toBe(
+      'Hi #just-imported',
+    );
+    expect(transactions.find(t => t.amount === -3000).notes).toBe(
+      '#just-imported',
+    );
+  });
+
+  test('reconcile does not tag transactions that already exist', async () => {
+    const { id } = await prepareDatabase();
+    await db.update('preferences', {
+      id: IMPORTED_TAG_PREF,
+      value: 'just-imported',
+    });
+
+    // Already in the budget, without notes
+    await db.insertTransaction({
+      id: 'manual',
+      account: id,
+      amount: -1000,
+      date: '2020-01-02',
+    });
+
+    const bankTransactions = [
+      {
+        date: '2020-01-02',
+        payee_name: 'Manual',
+        amount: -1000,
+        imported_id: 'bank-1',
+        notes: 'From bank',
+      },
+      {
+        date: '2020-01-03',
+        payee_name: 'New',
+        amount: -2000,
+        imported_id: 'bank-2',
+      },
+    ];
+
+    const first = await reconcileTransactions(id, bankTransactions);
+    expect(first.added).toHaveLength(1);
+
+    // The bank sends the same transactions again on the next sync
+    const second = await reconcileTransactions(id, bankTransactions);
+    expect(second.added).toHaveLength(0);
+
+    const transactions = await getAllTransactions();
+    expect(transactions).toHaveLength(2);
+    expect(transactions.find(t => t.id === 'manual').notes).toBe('From bank');
+    expect(transactions.find(t => t.amount === -2000).notes).toBe(
+      '#just-imported',
+    );
+  });
+
+  test('reconcile ignores an invalid budget tag', async () => {
+    const { id } = await prepareDatabase();
+    await db.update('preferences', {
+      id: IMPORTED_TAG_PREF,
+      value: 'two words',
+    });
+
+    await reconcileTransactions(id, [
+      { date: '2020-01-04', payee_name: 'Empty', amount: -3000 },
+    ]);
+
+    const transactions = await getAllTransactions();
+    expect(transactions[0].notes).toBeNull();
+  });
+
   test('reconcile creates payees correctly', async () => {
     const { id } = await prepareDatabase();
 
@@ -1048,6 +1184,56 @@ describe('SimpleFin batch sync', () => {
     },
   );
 
+  test('derives the opening balance from amounts without two decimal places', async () => {
+    const providerAccountId = 'sf-account-decimals';
+    const acctId = await db.insertAccount({
+      id: 'acct-decimals',
+      account_id: providerAccountId,
+      name: 'Checking',
+      account_sync_source: 'simpleFin',
+    });
+
+    const transactions = [
+      {
+        booked: true,
+        date: '2017-10-03',
+        payeeName: 'Coffee Shop',
+        transactionAmount: { amount: '-25.5' },
+        transactionId: 'provider-tx-1',
+      },
+      {
+        booked: true,
+        date: '2017-10-02',
+        payeeName: 'Bookstore',
+        transactionAmount: { amount: '-10' },
+        transactionId: 'provider-tx-2',
+      },
+    ];
+    mockSimpleFinTransactions({
+      [providerAccountId]: {
+        transactions: { all: transactions, booked: transactions, pending: [] },
+        balances: [],
+        startingBalance: 10000,
+      },
+      errors: {},
+    });
+
+    const result = await accountsApp.handlers['simplefin-batch-sync']({
+      ids: [acctId],
+    });
+    expect(result[0].res.errors).toHaveLength(0);
+
+    const imported = await getAllTransactions();
+    const openingBalance = imported.find(t => t.starting_balance_flag);
+    expect(openingBalance?.amount).toBe(13550);
+    expect(
+      imported
+        .filter(t => !t.starting_balance_flag)
+        .map(t => t.amount)
+        .sort((a, b) => a - b),
+    ).toEqual([-2550, -1000]);
+  });
+
   test('does not emit transaction CRDT messages when provider category appears later', async () => {
     const providerAccountId = 'sf-account-1';
     const acctId = await db.insertAccount({
@@ -1298,4 +1484,109 @@ describe('SimpleFin batch sync', () => {
     );
     expect(account!.bank_sync_status).toBe('not-configured');
   });
+});
+
+describe('Enable Banking sync', () => {
+  afterEach(() => {
+    delete handlers['/enablebanking/transactions'];
+  });
+
+  async function prepareEnableBankingAccount() {
+    vi.mocked(asyncStorage.getItem).mockResolvedValue('test-token');
+    vi.mocked(asyncStorage.multiGet).mockResolvedValue({
+      'user-id': 'user-1',
+      'user-key': 'key-1',
+    });
+
+    db.runQuery(
+      'INSERT INTO banks (id, bank_id, name, tombstone) VALUES (?, ?, ?, 0)',
+      ['bank-eb', 'eb-acct-1', 'Enable Bank'],
+    );
+    const acctId = await db.insertAccount({
+      id: 'acct-eb-1',
+      account_id: 'eb-acct-1',
+      name: 'Checking',
+      bank: 'bank-eb',
+      account_sync_source: 'enableBanking',
+    });
+    await db.insertPayee({
+      id: 'transfer-' + acctId,
+      name: '',
+      transfer_acct: acctId,
+    });
+    return acctId;
+  }
+
+  test.each([
+    ['reports no balance', null],
+    ['omits the balance field', undefined],
+  ])(
+    'imports transactions without an opening balance when the bank %s',
+    async (_case, startingBalance) => {
+      const acctId = await prepareEnableBankingAccount();
+
+      const transaction = {
+        transactionId: 'eb-tx-1',
+        date: '2017-10-02',
+        payeeName: 'Coffee Shop',
+        transactionAmount: { amount: '-12.34', currency: 'EUR' },
+        booked: true,
+      };
+      // The sync server reports `null` when the bank's balance request failed.
+      handlers['/enablebanking/transactions'] = () => ({
+        transactions: {
+          all: [transaction],
+          booked: [transaction],
+          pending: [],
+        },
+        balances: [],
+        startingBalance,
+      });
+
+      const result = await accountsApp.handlers['accounts-bank-sync']({
+        ids: [acctId],
+      });
+      expect(result.errors).toHaveLength(0);
+
+      const transactions = await getAllTransactions();
+      expect(transactions.map(t => t.imported_id)).toEqual(['eb-tx-1']);
+      expect(transactions.some(t => t.starting_balance_flag)).toBe(false);
+
+      const account = await db.first<db.DbAccount>(
+        'SELECT * FROM accounts WHERE id = ?',
+        [acctId],
+      );
+      expect(account!.balance_current).toBeNull();
+    },
+  );
+
+  test.each([
+    ['is off', 'false', false],
+    ['is not set', undefined, true],
+  ])(
+    'tells the server whether to fetch pending transactions when the setting %s',
+    async (_case, pref, expected) => {
+      const acctId = await prepareEnableBankingAccount();
+      if (pref !== undefined) {
+        db.runQuery('INSERT INTO preferences (id, value) VALUES (?, ?)', [
+          `sync-import-pending-${acctId}`,
+          pref,
+        ]);
+      }
+
+      let sent: { importPending?: boolean } = {};
+      handlers['/enablebanking/transactions'] = body => {
+        sent = body;
+        return {
+          transactions: { all: [], booked: [], pending: [] },
+          balances: [],
+          startingBalance: null,
+        };
+      };
+
+      await accountsApp.handlers['accounts-bank-sync']({ ids: [acctId] });
+
+      expect(sent.importPending).toBe(expected);
+    },
+  );
 });

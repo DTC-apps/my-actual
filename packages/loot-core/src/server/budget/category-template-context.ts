@@ -2,6 +2,7 @@ import { aqlQuery } from '#server/aql';
 import * as db from '#server/db';
 import * as monthUtils from '#shared/months';
 import { q } from '#shared/query';
+import { isTemplateExpired } from '#shared/templates';
 import { amountToInteger, integerToAmount } from '#shared/util';
 import type { CategoryEntity } from '#types/models';
 import type {
@@ -17,10 +18,12 @@ import type {
   SimpleTemplate,
   SpendTemplate,
   Template,
+  WeeklyAverageTemplate,
 } from '#types/models/templates';
 
 import {
   getCategoryAverage,
+  getCategoryWeeklyAverage,
   getSheetBoolean,
   getSheetValue,
   isTrackingBudget,
@@ -36,6 +39,7 @@ const EVERYDAY_TEMPLATE_TYPES: ReadonlySet<Template['type']> = new Set([
   'refill',
   'copy',
   'average',
+  'weeklyAverage',
   'percentage',
 ]);
 
@@ -90,16 +94,21 @@ export class CategoryTemplateContext {
 
     // run all checks
     CategoryTemplateContext.checkPeriodicInterval(templates);
-    await CategoryTemplateContext.checkByAndScheduleAndSpend(templates, month);
+    await CategoryTemplateContext.checkByAndSchedule(templates);
     await CategoryTemplateContext.checkPercentage(templates);
 
     const hideDecimal = await aqlQuery(
       q('preferences').filter({ id: 'hideFraction' }).select('*'),
     );
 
+    const expiredTemplates = templates.filter(
+      (t): t is ByTemplate | SpendTemplate => isTemplateExpired(t, month),
+    );
+    const activeTemplates = templates.filter(t => !isTemplateExpired(t, month));
+
     // call the private constructor
     return new CategoryTemplateContext(
-      templates,
+      activeTemplates,
       category,
       month,
       fromLastMonth,
@@ -108,6 +117,7 @@ export class CategoryTemplateContext {
         ? hideDecimal.data[0].value === 'true'
         : false,
       skipAvailableClamp,
+      expiredTemplates,
       assumeBalanceSpent,
     );
   }
@@ -119,6 +129,19 @@ export class CategoryTemplateContext {
       this.remainder.length === 0 &&
       this.goals.length > 0
     );
+  }
+  // with nothing left to run, the category is treated as having no templates
+  hasOnlyExpiredTemplates(): boolean {
+    return (
+      this.expiredTemplates.length > 0 &&
+      this.templates.length === 0 &&
+      this.remainder.length === 0 &&
+      this.goals.length === 0 &&
+      !this.limitCheck
+    );
+  }
+  getExpiredTemplates(): (ByTemplate | SpendTemplate)[] {
+    return this.expiredTemplates;
   }
   getPriorities(): number[] {
     return Array.from(this.priorities);
@@ -228,7 +251,8 @@ export class CategoryTemplateContext {
           }
           break;
         }
-        case 'average': {
+        case 'average':
+        case 'weeklyAverage': {
           newBudget = await CategoryTemplateContext.runAverage(template, this);
           break;
         }
@@ -395,6 +419,7 @@ export class CategoryTemplateContext {
   private templates: Template[] = [];
   private remainder: RemainderTemplate[] = [];
   private goals: GoalTemplate[] = [];
+  private expiredTemplates: (ByTemplate | SpendTemplate)[] = [];
   private priorities: Set<number> = new Set();
   readonly hideDecimal: boolean = false;
   readonly skipAvailableClamp: boolean = false;
@@ -422,6 +447,7 @@ export class CategoryTemplateContext {
     budgeted: number,
     hideDecimal: boolean = false,
     skipAvailableClamp: boolean = false,
+    expiredTemplates: (ByTemplate | SpendTemplate)[] = [],
     // Work out the most this category could ask for while the month before
     // is still under way, when money in the balance may yet be spent
     assumeBalanceSpent: boolean = false,
@@ -435,6 +461,7 @@ export class CategoryTemplateContext {
     this.previouslyBudgeted = budgeted;
     this.hideDecimal = hideDecimal;
     this.skipAvailableClamp = skipAvailableClamp;
+    this.expiredTemplates = expiredTemplates;
     this.assumeBalanceSpent = assumeBalanceSpent;
     // sort the template lines into regular template, goals, and remainder templates
     if (templates) {
@@ -493,10 +520,7 @@ export class CategoryTemplateContext {
       });
   }
 
-  static async checkByAndScheduleAndSpend(
-    templates: Template[],
-    month: string,
-  ) {
+  static async checkByAndSchedule(templates: Template[]) {
     if (
       templates.filter(t => t.type === 'schedule' || t.type === 'by').length ===
       0
@@ -541,20 +565,6 @@ export class CategoryTemplateContext {
             `Schedule and By templates must be the same priority level. Fix by setting all Schedule and By templates to priority level ${lowestPriority}`,
           );
           //t.priority = lowestPriority;
-        }
-      });
-    // check if the target date is past and not repeating
-    templates
-      .filter(t => t.type === 'by' || t.type === 'spend')
-      .forEach(t => {
-        const range = monthUtils.differenceInCalendarMonths(
-          `${t.month}`,
-          month,
-        );
-        if (range < 0 && !(t.repeat || t.annual)) {
-          throw new Error(
-            `Target month has passed, remove or update the target month`,
-          );
         }
       });
   }
@@ -835,7 +845,11 @@ export class CategoryTemplateContext {
     if (numMonths < 0) {
       return 0;
     } else {
-      return Math.round((target - alreadyBudgeted) / (numMonths + 1));
+      // money already set aside beyond the target stays in the category
+      return Math.max(
+        0,
+        Math.round((target - alreadyBudgeted) / (numMonths + 1)),
+      );
     }
   }
 
@@ -885,16 +899,30 @@ export class CategoryTemplateContext {
     return Math.max(0, Math.round(monthlyIncome * (percent / 100)));
   }
 
+  // Monthly averages budget the average once. Weekly averages budget it once
+  // per occurrence of the template's weekday in the month, so a month with
+  // five Fridays gets five weeks' worth; adjustments apply per week.
   static async runAverage(
-    template: AverageTemplate,
+    template: AverageTemplate | WeeklyAverageTemplate,
     templateContext: CategoryTemplateContext,
   ): Promise<number> {
-    let average = await getCategoryAverage({
-      month: templateContext.month,
-      maxMonths: template.numMonths,
-      categoryId: templateContext.category.id,
-      ...(templateContext.assumeBalanceSpent && { assumeBalanceSpent: true }),
-    });
+    const isWeekly = template.type === 'weeklyAverage';
+    const ceilingOptions = templateContext.assumeBalanceSpent && {
+      assumeBalanceSpent: true,
+    };
+    let average = isWeekly
+      ? await getCategoryWeeklyAverage({
+          month: templateContext.month,
+          numWeeks: template.numWeeks,
+          categoryId: templateContext.category.id,
+          ...ceilingOptions,
+        })
+      : await getCategoryAverage({
+          month: templateContext.month,
+          maxMonths: template.numMonths,
+          categoryId: templateContext.category.id,
+          ...ceilingOptions,
+        });
     // negate as sheet value is cost ie negative
     if (average < 0) {
       average *= -1;
@@ -917,7 +945,13 @@ export class CategoryTemplateContext {
       }
     }
 
-    return Math.round(average);
+    const occurrences = isWeekly
+      ? monthUtils.countDayOfWeekInMonth(
+          templateContext.month,
+          monthUtils.WEEKDAYS.indexOf(template.weekday),
+        )
+      : 1;
+    return Math.round(average * occurrences);
   }
 
   static runBy(templateContext: CategoryTemplateContext): {
@@ -985,8 +1019,12 @@ export class CategoryTemplateContext {
       perTemplateNeed.set(template, amount);
       totalNeeded += amount;
     }
-    const toBudget = Math.round(
-      (totalNeeded - templateContext.fromLastMonth) / (shortNumMonths + 1),
+    // money already set aside beyond the targets stays in the category
+    const toBudget = Math.max(
+      0,
+      Math.round(
+        (totalNeeded - templateContext.fromLastMonth) / (shortNumMonths + 1),
+      ),
     );
     return { toBudget, perTemplateNeed };
   }
