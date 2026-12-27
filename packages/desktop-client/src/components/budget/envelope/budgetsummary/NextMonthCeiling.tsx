@@ -45,9 +45,10 @@ export function NextMonthCeiling({
   const isGoalTemplatesEnabled = useFeatureFlag('goalTemplatesEnabled');
   const isEnabled =
     isGoalTemplatesEnabled && month === monthUtils.currentMonth();
-  const { data } = useNextMonthCeiling({ month, enabled: isEnabled });
+  const { data, isError } = useNextMonthCeiling({ month, enabled: isEnabled });
 
-  if (!isEnabled || !data) return null;
+  // An old figure could be badly out of date, so show nothing instead
+  if (!isEnabled || !data || isError) return null;
   if (data.categories.length === 0 && data.failed.length === 0) return null;
 
   const monthName = monthUtils.format(
@@ -91,6 +92,13 @@ export function NextMonthCeiling({
             </Trans>
           )}
         </View>
+        {data.failed.length > 0 && (
+          <View style={{ display: 'block', color: theme.errorText }}>
+            <Trans>
+              Not counted because of errors: {{ count: data.failed.length }}
+            </Trans>
+          </View>
+        )}
       </View>
     </PrivacyFilter>
   );

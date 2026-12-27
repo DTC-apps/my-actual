@@ -2,7 +2,11 @@ import * as db from '#server/db';
 import { loadMappings } from '#server/db/mappings';
 import { createSchedule } from '#server/schedules/app';
 import * as sheet from '#server/sheet';
-import { loadRules } from '#server/transactions/transaction-rules';
+import {
+  getRules,
+  loadRules,
+  updateRule,
+} from '#server/transactions/transaction-rules';
 import * as monthUtils from '#shared/months';
 import type { Template } from '#types/models/templates';
 
@@ -33,11 +37,19 @@ vi.mock('#shared/months', async () => {
   return { ...actualModule, currentDay: vi.fn(actualModule.currentDay) };
 });
 
+let originalCurrentMonth: string | null;
+
+function setToday(day: string) {
+  vi.mocked(monthUtils.currentDay).mockReturnValue(day);
+  global.currentMonth = monthUtils.getMonth(day);
+}
+
 beforeEach(async () => {
+  originalCurrentMonth = global.currentMonth;
   await global.emptyDatabase()();
   await loadMappings();
   await loadRules();
-  vi.mocked(monthUtils.currentDay).mockReturnValue('2024-01-10');
+  setToday('2024-01-10');
 
   await db.insertAccount({ id: 'checking', name: 'Checking' });
   await db.insertCategoryGroup({ id: 'income', name: 'Income', is_income: 1 });
@@ -53,6 +65,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.mocked(monthUtils.currentDay).mockReset();
+  global.currentMonth = originalCurrentMonth;
   await global.emptyDatabase()();
 });
 
@@ -60,7 +73,14 @@ async function setUp(categories: Record<string, Template[]>, income = 500000) {
   for (const id of Object.keys(categories)) {
     await db.insertCategory({ id, name: id, cat_group: 'everyday' });
   }
-  await budget.createBudget([MONTH, NEXT_MONTH, '2024-03']);
+  await budget.createBudget([
+    '2023-10',
+    '2023-11',
+    '2023-12',
+    MONTH,
+    NEXT_MONTH,
+    '2024-03',
+  ]);
   await addTransaction('salary', income);
   await storeTemplates({
     categoriesWithTemplates: Object.entries(categories).map(
@@ -71,13 +91,12 @@ async function setUp(categories: Record<string, Template[]>, income = 500000) {
   await sheet.waitOnSpreadsheet();
 }
 
-async function addTransaction(category: string, amount: number) {
-  await db.insertTransaction({
-    account: 'checking',
-    category,
-    amount,
-    date: '2024-01-05',
-  });
+async function addTransaction(
+  category: string,
+  amount: number,
+  date = '2024-01-05',
+) {
+  await db.insertTransaction({ account: 'checking', category, amount, date });
   await sheet.waitOnSpreadsheet();
 }
 
@@ -295,6 +314,71 @@ describe('getNextMonthCeiling', () => {
         { id: 'tithe', name: 'tithe', amount: 50000, dependsOnIncome: true },
       ]),
     );
+  });
+
+  it.each([
+    { name: 'plain', adjustment: {}, expected: 20000 },
+    {
+      name: 'adjusted',
+      adjustment: { adjustment: 10, adjustmentType: 'percent' as const },
+      expected: 22000,
+    },
+  ])(
+    'covers this month in an average: $name',
+    async ({ adjustment, expected }) => {
+      await setUp({
+        food: [
+          {
+            type: 'average',
+            numMonths: 3,
+            directive: 'template',
+            priority: 1,
+            ...adjustment,
+          },
+        ],
+      });
+      for (const month of ['2023-10', '2023-11', '2023-12']) {
+        await budgetAmount('food', 10000, month);
+        await addTransaction('food', -10000, `${month}-15`);
+      }
+      await budgetAmount('food', 40000);
+      await addTransaction('food', -5000);
+
+      // 100, 100 and the whole 400 budgeted for January
+      expect(await ceilingOf('food')).toBe(expected);
+
+      await addTransaction('food', -35000);
+      expect(await ceilingOf('food')).toBe(expected);
+
+      setToday('2024-02-01');
+      await overwriteTemplate({ month: NEXT_MONTH });
+      await sheet.waitOnSpreadsheet();
+      expect(await getSheetValue(NEXT_SHEET, 'budget-food')).toBe(expected);
+    },
+  );
+
+  it('still counts the rest when a schedule has no amount', async () => {
+    await createRent();
+    await setUp({
+      fun: [monthly(80)],
+      rent: [rent],
+      bill: [{ ...rent, name: 'Deleted bill' }],
+    });
+    // A schedule's rule allows its amount condition to be deleted
+    const [rule] = getRules().filter(r => r.conditions.length === 3);
+    await updateRule({
+      id: rule.id,
+      conditions: rule
+        .serialize()
+        .conditions.filter(
+          (cond: { field: string }) => cond.field !== 'amount',
+        ),
+    });
+
+    const result = await getNextMonthCeiling({ month: MONTH });
+    expect(result.categories.map(c => c.id)).toEqual(['fun']);
+    expect(result.ceiling).toBe(8000);
+    expect(result.failed.map(({ id }) => id).sort()).toEqual(['bill', 'rent']);
   });
 
   it('still counts the rest when one category fails', async () => {

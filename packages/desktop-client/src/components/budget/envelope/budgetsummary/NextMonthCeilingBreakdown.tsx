@@ -23,7 +23,7 @@ export function NextMonthCeilingBreakdown({
 }: NextMonthCeilingBreakdownProps) {
   const format = useFormat();
   const categories = data.categories
-    .filter(category => category.amount > 0)
+    .filter(category => category.amount > 0 || category.dependsOnIncome)
     .sort((a, b) => b.amount - a.amount);
   const hasIncomeCategory = data.categories.some(c => c.dependsOnIncome);
 

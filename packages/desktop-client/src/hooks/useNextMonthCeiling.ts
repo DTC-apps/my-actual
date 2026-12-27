@@ -35,7 +35,20 @@ export function useNextMonthCeiling({
     enabled,
     // The budget can change while nothing is mounted to hear about it
     staleTime: 0,
+    // It runs again after the next change, and an old figure is misleading
+    // while retries are waiting
+    retry: false,
   });
+
+  async function refetch() {
+    // Without data yet, this waits for the first load rather than replacing
+    // it, and that load may have missed the change
+    const isFirstLoad = result.isLoading;
+    await result.refetch();
+    if (isFirstLoad) {
+      await result.refetch();
+    }
+  }
 
   const onSyncEvent = useEffectEvent((event: ServerEvents['sync-event']) => {
     if (
@@ -43,7 +56,7 @@ export function useNextMonthCeiling({
       (event.type === 'applied' || event.type === 'success') &&
       event.tables.some(table => RELEVANT_TABLES.has(table))
     ) {
-      void result.refetch();
+      void refetch();
     }
   });
   useEffect(() => listen('sync-event', onSyncEvent), []);

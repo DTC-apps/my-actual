@@ -398,6 +398,7 @@ export class CategoryTemplateContext {
   private priorities: Set<number> = new Set();
   readonly hideDecimal: boolean = false;
   readonly skipAvailableClamp: boolean = false;
+  readonly assumeBalanceSpent: boolean = false;
   private remainderWeight: number = 0;
   private toBudgetAmount: number = 0; // amount that will be budgeted by the templates
   private perTemplateContribution = new Map<Template, number>();
@@ -434,6 +435,7 @@ export class CategoryTemplateContext {
     this.previouslyBudgeted = budgeted;
     this.hideDecimal = hideDecimal;
     this.skipAvailableClamp = skipAvailableClamp;
+    this.assumeBalanceSpent = assumeBalanceSpent;
     // sort the template lines into regular template, goals, and remainder templates
     if (templates) {
       templates.forEach(t => {
@@ -891,6 +893,7 @@ export class CategoryTemplateContext {
       month: templateContext.month,
       maxMonths: template.numMonths,
       categoryId: templateContext.category.id,
+      ...(templateContext.assumeBalanceSpent && { assumeBalanceSpent: true }),
     });
     // negate as sheet value is cost ie negative
     if (average < 0) {

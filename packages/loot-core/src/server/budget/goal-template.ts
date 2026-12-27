@@ -240,10 +240,13 @@ async function computeTemplates(
     skipAvailableClamp = false,
     assumeBalanceSpent = false,
     skipRemainder = false,
+    collectRunErrors = false,
   }: {
     skipAvailableClamp?: boolean;
     assumeBalanceSpent?: boolean;
     skipRemainder?: boolean;
+    /** Report a category that fails while running instead of throwing */
+    collectRunErrors?: boolean;
   } = {},
 ): Promise<ComputedTemplates> {
   // setup categories
@@ -311,12 +314,17 @@ async function computeTemplates(
   for (const priority of priorities) {
     const availStart = availBudget;
     for (const templateContext of templateContexts) {
-      const budget = await templateContext.runTemplatesForPriority(
-        priority,
-        availBudget,
-        availStart,
-      );
-      availBudget -= budget;
+      try {
+        const budget = await templateContext.runTemplatesForPriority(
+          priority,
+          availBudget,
+          availStart,
+        );
+        availBudget -= budget;
+      } catch (e) {
+        if (!collectRunErrors) throw e;
+        errors.push({ category: templateContext.category, message: e.message });
+      }
     }
   }
 
@@ -508,21 +516,22 @@ export async function getNextMonthCeiling({
       skipAvailableClamp: true,
       assumeBalanceSpent: true,
       skipRemainder: true,
+      collectRunErrors: true,
     });
   }
 
-  const firstRun = await compute(automated);
-  let { contexts } = firstRun;
-  const failed = firstRun.errors.map(({ category, message }) => ({
-    id: category.id,
-    name: category.name,
-    message,
-  }));
-  if (failed.length > 0) {
-    // Nothing is computed when a category fails, so go again without those
-    const failedIds = new Set(failed.map(({ id }) => id));
-    ({ contexts } = await compute(
-      automated.filter(({ id }) => !failedIds.has(id)),
+  // A failure spoils the whole run, so go again without the categories that
+  // failed. Some only fail once the ones that can't be set up are gone.
+  const failures = new Map<CategoryEntity['id'], TemplateError>();
+  let { contexts, errors } = await compute(automated);
+  while (errors.length > 0) {
+    errors.forEach(error => {
+      if (!failures.has(error.category.id)) {
+        failures.set(error.category.id, error);
+      }
+    });
+    ({ contexts, errors } = await compute(
+      automated.filter(({ id }) => !failures.has(id)),
     ));
   }
 
@@ -549,6 +558,10 @@ export async function getNextMonthCeiling({
     toSpare: toBudget + alreadyBudgeted - ceiling,
     categories,
     uncountedCategories: expenseCategories.length - automated.length,
-    failed,
+    failed: [...failures.values()].map(({ category, message }) => ({
+      id: category.id,
+      name: category.name,
+      message,
+    })),
   };
 }

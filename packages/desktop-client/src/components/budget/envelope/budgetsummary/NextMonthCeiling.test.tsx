@@ -28,6 +28,7 @@ const DATA: CeilingData = {
   categories: [
     { id: 'fun', name: 'Fun', amount: 8000, dependsOnIncome: false },
     { id: 'tithe', name: 'Tithe', amount: 50000, dependsOnIncome: true },
+    { id: 'wages', name: 'Wages share', amount: 0, dependsOnIncome: true },
     { id: 'saved', name: 'Fully saved', amount: 0, dependsOnIncome: false },
   ],
   uncountedCategories: 3,
@@ -90,6 +91,7 @@ describe('NextMonthCeiling', () => {
     const text = (await screen.findByRole('dialog')).textContent ?? '';
     expect(text.indexOf('Tithe*500.00')).toBeGreaterThan(-1);
     expect(text.indexOf('Fun80.00')).toBeGreaterThan(text.indexOf('Tithe'));
+    expect(text).toContain('Wages share*0.00');
     expect(text).not.toContain('Fully saved');
     expect(text).toContain('Based on income so far');
     expect(text).toContain('3 categories without a set amount');
@@ -102,6 +104,42 @@ describe('NextMonthCeiling', () => {
 
     update({ toSpare: 30000 });
     serverPush('sync-event', { type: 'applied', tables: ['zero_budgets'] });
+    expect(await screen.findByText('300.00')).toBeInTheDocument();
+  });
+
+  it('says when categories are left out because of errors', async () => {
+    const { update } = renderCeiling();
+    const button = await screen.findByRole('button');
+    expect(button).toHaveTextContent('Not counted because of errors: 1');
+
+    update({ failed: [] });
+    serverPush('sync-event', { type: 'applied', tables: ['categories'] });
+    await waitFor(() => expect(button).not.toHaveTextContent('Not counted'));
+  });
+
+  it('hides an old figure when it can no longer be worked out', async () => {
+    const { container, getCeiling } = renderCeiling();
+    await screen.findByText('450.00');
+
+    getCeiling.mockRejectedValue(new Error('Something is broken'));
+    serverPush('sync-event', { type: 'applied', tables: ['zero_budgets'] });
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+
+  it('picks up a change that arrives during the first load', async () => {
+    const { getCeiling, update } = renderCeiling();
+    const firstLoad: Array<(data: CeilingData) => void> = [];
+    getCeiling.mockImplementationOnce(
+      () => new Promise(resolve => firstLoad.push(resolve)),
+    );
+    await waitFor(() => expect(getCeiling).toHaveBeenCalledOnce());
+
+    update({ toSpare: 30000 });
+    serverPush('sync-event', { type: 'success', tables: ['transactions'] });
+    // Let the event through before the first load finishes
+    await new Promise(resolve => setTimeout(resolve, 0));
+    firstLoad.forEach(finish => finish(DATA));
+
     expect(await screen.findByText('300.00')).toBeInTheDocument();
   });
 

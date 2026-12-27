@@ -379,6 +379,7 @@ The amount is worked out as follows:
 
 - **Categories with a balance cap** count as if you spend everything left in them this month. This includes a [Refill to Cap](#refill) automation, which counts for its whole cap.
 - **Savings and schedules** ([Save by Date](#save-by-date) and [Cover Schedule](#cover-schedule)) keep the money already in the category, less any scheduled payments still due this month. If a category also has other automations and a balance cap, it counts as a category with a balance cap.
+- **Averages of past months** (see [From History](#from-history)) include the current month, because it will be a past month by then. It counts as what you have spent so far plus everything left in the category.
 - **[% of Income](#percentage)** automations use the income received so far, so they can grow as more income arrives.
 - **Categories without an automation**, or with only a [Whatever is Left](#remainder) automation or a long-term goal, are not counted. Set money aside for these yourself.
 

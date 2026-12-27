@@ -388,13 +388,20 @@ export async function getCategoryAverage({
   month,
   maxMonths,
   categoryId,
+  assumeBalanceSpent = false,
 }: {
   month: string;
   maxMonths: number;
   categoryId: string;
+  /**
+   * Average the months that will count once `month` starts. The month before
+   * it may still be under way, so all its remaining balance counts as spent.
+   */
+  assumeBalanceSpent?: boolean;
 }): Promise<number> {
+  const lastMonth = monthUtils.prevMonth(month);
   const months = await getAverageMonths({
-    month,
+    firstMonth: assumeBalanceSpent ? lastMonth : getAverageStartMonth(month),
     maxMonths,
     categoryId,
   });
@@ -409,19 +416,25 @@ export async function getCategoryAverage({
       'sum-amount-' + categoryId,
     );
   }
+  if (assumeBalanceSpent) {
+    const balance = await getSheetValue(
+      monthUtils.sheetForMonth(lastMonth),
+      'leftover-' + categoryId,
+    );
+    sumAmount -= Math.max(0, balance);
+  }
   return Math.round(sumAmount / months.length);
 }
 
 async function getAverageMonths({
-  month,
+  firstMonth,
   maxMonths,
   categoryId,
 }: {
-  month: string;
+  firstMonth: string;
   maxMonths: number;
   categoryId: string;
 }): Promise<string[]> {
-  const firstMonth = getAverageStartMonth(month);
   const firstActivityMonth = await getFirstActivityMonth({
     categoryId,
     endMonth: firstMonth,
