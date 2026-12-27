@@ -366,6 +366,32 @@ In the budget header menu you will see the following options:
 
 ---
 
+## Planning for Next Month {#next-month-ceiling}
+
+A category with a [balance cap](#balance-cap) needs less money when some is left over, so you can't know exactly what next month needs until the current month ends. To help you plan ahead, the current month's budget summary shows the most your automations can ask for next month, and how much money that leaves to spare. This is available for envelope budgeting only.
+
+For example, a category that budgets 80 every month with a balance cap of 120 always counts as 80, even if its current balance means it would need less.
+
+- On desktop, click the amount below _To Budget_ to see how much each category needs.
+- On mobile, tap _To Budget_ to open the budget summary.
+
+The amount is worked out as follows:
+
+- **Categories with a balance cap** count as if you spend everything left in them this month. This includes a [Refill to Cap](#refill) automation, which counts for its whole cap.
+- **Savings and schedules** ([Save by Date](#save-by-date) and [Cover Schedule](#cover-schedule)) keep the money already in the category, less any scheduled payments still due this month. If a category also has other automations and a balance cap, it counts as a category with a balance cap.
+- **[% of Income](#percentage)** automations use the income received so far, so they can grow as more income arrives.
+- **Categories without an automation**, or with only a [Whatever is Left](#remainder) automation or a long-term goal, are not counted. Set money aside for these yourself.
+
+The money to spare is what is available to next month right now, including any money you hold for next month, less the most your automations can ask for.
+
+:::note
+Next month can still need more than this if you overspend a category, spend money you were saving, or change your automations. A category without a balance cap that mixes a schedule or savings with other automations can also need more if you spend its leftover money.
+
+If you write your automations in category notes, the amount uses the version you last applied.
+:::
+
+---
+
 ## End of Month Cleanup {#month-end-cleanup}
 
 At month end, you can use cleanup automations to sweep up the surplus from categories that you overfunded and automatically cover any overspent categories and then distribute any leftovers to other categories, such as savings, vacation, or debt payoff.

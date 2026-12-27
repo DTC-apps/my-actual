@@ -63,6 +63,7 @@ export type BudgetHandlers = {
   'budget/get-category-automations': typeof goalActions.getTemplatesForCategory;
   'budget/set-category-automations': typeof goalActions.storeTemplates;
   'budget/dry-run-category-template': typeof goalActions.dryRunCategoryTemplate;
+  'budget/get-next-month-ceiling': typeof goalActions.getNextMonthCeiling;
   'budget/store-note-templates': typeof goalNoteActions.storeNoteTemplates;
   'budget/store-note-cleanups': typeof storeNoteCleanups;
   'budget/render-note-templates': typeof goalNoteActions.unparse;
@@ -170,6 +171,7 @@ app.method(
   'budget/dry-run-category-template',
   goalActions.dryRunCategoryTemplate,
 );
+app.method('budget/get-next-month-ceiling', goalActions.getNextMonthCeiling);
 app.method(
   'budget/store-note-templates',
   mutator(goalNoteActions.storeNoteTemplates),

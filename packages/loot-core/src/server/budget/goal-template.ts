@@ -1,6 +1,7 @@
 import { logger } from '#platform/server/log';
 import { aqlQuery } from '#server/aql';
 import * as db from '#server/db';
+import * as sheet from '#server/sheet';
 import { batchMessages } from '#server/sync';
 // @ts-strict-ignore
 import * as monthUtils from '#shared/months';
@@ -219,9 +220,14 @@ async function setGoals(month: string, templateGoal: TemplateGoal[]) {
   });
 }
 
+type TemplateError = {
+  category: CategoryEntity;
+  message: string;
+};
+
 type ComputedTemplates = {
   contexts: CategoryTemplateContext[];
-  errors: string[];
+  errors: TemplateError[];
   orphanGoals: TemplateGoal[];
 };
 
@@ -230,7 +236,15 @@ async function computeTemplates(
   force: boolean,
   categoryTemplates: Record<CategoryEntity['id'], Template[]>,
   categories: CategoryEntity[] = [],
-  skipAvailableClamp: boolean = false,
+  {
+    skipAvailableClamp = false,
+    assumeBalanceSpent = false,
+    skipRemainder = false,
+  }: {
+    skipAvailableClamp?: boolean;
+    assumeBalanceSpent?: boolean;
+    skipRemainder?: boolean;
+  } = {},
 ): Promise<ComputedTemplates> {
   // setup categories
   const isTracking = isTrackingBudget();
@@ -247,7 +261,7 @@ async function computeTemplates(
     isTracking ? `total-saved` : `to-budget`,
   );
   const prioritiesSet = new Set<number>();
-  const errors: string[] = [];
+  const errors: TemplateError[] = [];
   const orphanGoals: TemplateGoal[] = [];
   for (const category of categories) {
     const { id } = category;
@@ -265,6 +279,7 @@ async function computeTemplates(
           month,
           budgeted,
           skipAvailableClamp,
+          assumeBalanceSpent,
         );
         // don't use the funds that are not from templates
         if (!templateContext.isGoalOnly()) {
@@ -274,7 +289,7 @@ async function computeTemplates(
         templateContext.getPriorities().forEach(p => prioritiesSet.add(p));
         templateContexts.push(templateContext);
       } catch (e) {
-        errors.push(`${category.name}: ${e.message}`);
+        errors.push({ category, message: e.message });
       }
 
       // do a reset of the goals that are orphaned
@@ -305,7 +320,9 @@ async function computeTemplates(
     }
   }
 
-  distributeRemainder(templateContexts, availBudget);
+  if (!skipRemainder) {
+    distributeRemainder(templateContexts, availBudget);
+  }
 
   return { contexts: templateContexts, errors, orphanGoals };
 }
@@ -336,7 +353,9 @@ async function processTemplate(
     return {
       sticky: true,
       message: 'template-errors',
-      pre: errors.join(`\n\n`),
+      pre: errors
+        .map(({ category, message }) => `${category.name}: ${message}`)
+        .join(`\n\n`),
     };
   }
 
@@ -398,7 +417,7 @@ export async function dryRunCategoryTemplate({
     true,
     { [categoryId]: templates },
     categoryData,
-    true,
+    { skipAvailableClamp: true },
   );
   const ctx = contexts.find(c => c.category.id === categoryId);
   if (!ctx) return empty;
@@ -431,4 +450,105 @@ async function getMonthGoal(
     logger.warn(`Could not work out the goal for category ${categoryId}`, e);
     return noGoal;
   }
+}
+
+export type NextMonthCeiling = {
+  /** The most the counted categories' automations can ask for next month */
+  ceiling: number;
+  /** What is left of the money available to next month after the ceiling */
+  toSpare: number;
+  categories: Array<{
+    id: CategoryEntity['id'];
+    name: string;
+    amount: number;
+    /** Has a percentage of income, which can grow as more income arrives */
+    dependsOnIncome: boolean;
+  }>;
+  /** How many categories have no automation asking for a set amount */
+  uncountedCategories: number;
+  /** Categories whose automations can't run, with the reason */
+  failed: Array<{ id: CategoryEntity['id']; name: string; message: string }>;
+};
+
+// Whether the templates ask for an amount of their own, rather than only
+// tracking a goal or taking whatever money is left over
+function asksForAmount(templates: Template[] | undefined): boolean {
+  return !!templates?.some(
+    t =>
+      t.directive === 'template' &&
+      t.type !== 'limit' &&
+      t.type !== 'remainder',
+  );
+}
+
+/**
+ * Works out the most the automations can ask for in the month after `month`,
+ * however much of the capped categories' balances is spent before then.
+ * Read-only: note templates are used as they were last stored.
+ */
+export async function getNextMonthCeiling({
+  month,
+}: {
+  month: string;
+}): Promise<NextMonthCeiling> {
+  await sheet.waitOnSpreadsheet();
+
+  const nextMonth = monthUtils.nextMonth(month);
+  const nextSheet = monthUtils.sheetForMonth(nextMonth);
+  const categoryTemplates = await getTemplates();
+  const expenseCategories = (await getCategories()).filter(c => !c.is_income);
+  const automated = expenseCategories.filter(c =>
+    asksForAmount(categoryTemplates[c.id]),
+  );
+
+  async function compute(categories: CategoryEntity[]) {
+    // computeTemplates takes an empty list to mean every category
+    if (categories.length === 0) return { contexts: [], errors: [] };
+    return computeTemplates(nextMonth, true, categoryTemplates, categories, {
+      skipAvailableClamp: true,
+      assumeBalanceSpent: true,
+      skipRemainder: true,
+    });
+  }
+
+  const firstRun = await compute(automated);
+  let { contexts } = firstRun;
+  const failed = firstRun.errors.map(({ category, message }) => ({
+    id: category.id,
+    name: category.name,
+    message,
+  }));
+  if (failed.length > 0) {
+    // Nothing is computed when a category fails, so go again without those
+    const failedIds = new Set(failed.map(({ id }) => id));
+    ({ contexts } = await compute(
+      automated.filter(({ id }) => !failedIds.has(id)),
+    ));
+  }
+
+  const categories = contexts.map(context => ({
+    id: context.category.id,
+    name: context.category.name,
+    // A category may hand money back, but that isn't certain until next month
+    amount: Math.max(0, context.getValues().budgeted),
+    dependsOnIncome: categoryTemplates[context.category.id].some(
+      t => t.type === 'percentage',
+    ),
+  }));
+  const ceiling = categories.reduce((sum, { amount }) => sum + amount, 0);
+
+  // Already taken out of next month's To Budget, but part of the ceiling
+  let alreadyBudgeted = 0;
+  for (const { id } of categories) {
+    alreadyBudgeted += await getSheetValue(nextSheet, `budget-${id}`);
+  }
+  const toBudget = await getSheetValue(nextSheet, 'to-budget');
+
+  return {
+    ceiling,
+    toSpare: toBudget + alreadyBudgeted - ceiling,
+    categories,
+    uncountedCategories: expenseCategories.length - automated.length,
+    failed,
+  };
 }
