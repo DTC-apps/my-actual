@@ -21,6 +21,7 @@ import { SheetNameProvider } from '#hooks/useSheetName';
 import { useUndo } from '#hooks/useUndo';
 
 import { BudgetMonthMenu } from './BudgetMonthMenu';
+import { NextMonthCeiling } from './NextMonthCeiling';
 import { ToBudget } from './ToBudget';
 import { TotalsList } from './TotalsList';
 
@@ -284,6 +285,7 @@ export const BudgetSummary = memo(({ month }: BudgetSummaryProps) => {
                 month={month}
                 onBudgetAction={onBudgetAction}
               />
+              <NextMonthCeiling month={month} style={{ marginTop: 10 }} />
             </View>
           </>
         )}

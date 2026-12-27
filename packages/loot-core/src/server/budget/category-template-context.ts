@@ -31,6 +31,18 @@ import {
 import { runScheduleForecast } from './schedule-template';
 import { getActiveSchedules } from './statements';
 
+// Templates that fund everyday spending. The other ones either save toward
+// something (by, spend, schedule) or only take leftover money (remainder).
+const EVERYDAY_TEMPLATE_TYPES: ReadonlySet<Template['type']> = new Set([
+  'simple',
+  'periodic',
+  'refill',
+  'copy',
+  'average',
+  'weeklyAverage',
+  'percentage',
+]);
+
 export class CategoryTemplateContext {
   /*----------------------------------------------------------------------------
    * Using This Class:
@@ -57,6 +69,7 @@ export class CategoryTemplateContext {
     month: string,
     budgeted: number,
     skipAvailableClamp: boolean = false,
+    assumeBalanceSpent: boolean = false,
   ) {
     // get all the needed setup values
     const lastMonthSheet = monthUtils.sheetForMonth(
@@ -105,6 +118,7 @@ export class CategoryTemplateContext {
         : false,
       skipAvailableClamp,
       expiredTemplates,
+      assumeBalanceSpent,
     );
   }
 
@@ -281,11 +295,12 @@ export class CategoryTemplateContext {
     //check limit
     if (this.limitCheck) {
       if (
-        toBudget + this.toBudgetAmount + this.fromLastMonth >=
+        toBudget + this.toBudgetAmount + this.balanceUnderLimit >=
         this.limitAmount
       ) {
         const orig = toBudget;
-        toBudget = this.limitAmount - this.toBudgetAmount - this.fromLastMonth;
+        toBudget =
+          this.limitAmount - this.toBudgetAmount - this.balanceUnderLimit;
         this.limitMet = true;
         available = available + orig - toBudget;
         if (orig > 0) scale *= toBudget / orig;
@@ -359,10 +374,11 @@ export class CategoryTemplateContext {
 
     if (this.limitCheck) {
       if (
-        toBudget + this.toBudgetAmount + this.fromLastMonth >=
+        toBudget + this.toBudgetAmount + this.balanceUnderLimit >=
         this.limitAmount
       ) {
-        toBudget = this.limitAmount - this.toBudgetAmount - this.fromLastMonth;
+        toBudget =
+          this.limitAmount - this.toBudgetAmount - this.balanceUnderLimit;
         this.limitMet = true;
       }
     }
@@ -407,6 +423,7 @@ export class CategoryTemplateContext {
   private priorities: Set<number> = new Set();
   readonly hideDecimal: boolean = false;
   readonly skipAvailableClamp: boolean = false;
+  readonly assumeBalanceSpent: boolean = false;
   private remainderWeight: number = 0;
   private toBudgetAmount: number = 0; // amount that will be budgeted by the templates
   private perTemplateContribution = new Map<Template, number>();
@@ -414,6 +431,7 @@ export class CategoryTemplateContext {
   private isLongGoal: boolean | null = null; //defaulting the goals to null so templates can be unset
   private goalAmount: number | null = null;
   private fromLastMonth = 0; // leftover from last month
+  private balanceUnderLimit = 0; // the part of the leftover that counts toward the limit
   private limitMet = false;
   private limitExcess: number = 0;
   private limitAmount = 0;
@@ -430,14 +448,21 @@ export class CategoryTemplateContext {
     hideDecimal: boolean = false,
     skipAvailableClamp: boolean = false,
     expiredTemplates: (ByTemplate | SpendTemplate)[] = [],
+    // Work out the most this category could ask for while the month before
+    // is still under way, when money in the balance may yet be spent
+    assumeBalanceSpent: boolean = false,
   ) {
     this.category = category;
     this.month = month;
     this.fromLastMonth = fromLastMonth;
+    this.balanceUnderLimit = assumeBalanceSpent
+      ? Math.min(fromLastMonth, 0)
+      : fromLastMonth;
     this.previouslyBudgeted = budgeted;
     this.hideDecimal = hideDecimal;
     this.skipAvailableClamp = skipAvailableClamp;
     this.expiredTemplates = expiredTemplates;
+    this.assumeBalanceSpent = assumeBalanceSpent;
     // sort the template lines into regular template, goals, and remainder templates
     if (templates) {
       templates.forEach(t => {
@@ -458,6 +483,14 @@ export class CategoryTemplateContext {
     }
 
     this.checkLimit(templates);
+    // Savings keep their balance, so a balance only counts as spent where a
+    // limit makes everyday funding depend on it. Overspending is never dropped.
+    if (
+      this.limitCheck &&
+      this.templates.some(t => EVERYDAY_TEMPLATE_TYPES.has(t.type))
+    ) {
+      this.fromLastMonth = this.balanceUnderLimit;
+    }
     this.checkSpend();
     this.checkGoal();
   }
@@ -619,14 +652,14 @@ export class CategoryTemplateContext {
       this.limitCheck = true;
       this.limitHold = limitDef.hold ? true : false;
       // check if the limit is already met and save the excess
-      if (this.fromLastMonth >= this.limitAmount) {
+      if (this.balanceUnderLimit >= this.limitAmount) {
         this.limitMet = true;
         if (this.limitHold) {
           this.limitExcess = 0;
           this.toBudgetAmount = 0;
           this.fullAmount = 0;
         } else {
-          this.limitExcess = this.fromLastMonth - this.limitAmount;
+          this.limitExcess = this.balanceUnderLimit - this.limitAmount;
           this.toBudgetAmount = -this.limitExcess;
           this.fullAmount = -this.limitExcess;
         }
@@ -874,16 +907,21 @@ export class CategoryTemplateContext {
     templateContext: CategoryTemplateContext,
   ): Promise<number> {
     const isWeekly = template.type === 'weeklyAverage';
+    const ceilingOptions = templateContext.assumeBalanceSpent && {
+      assumeBalanceSpent: true,
+    };
     let average = isWeekly
       ? await getCategoryWeeklyAverage({
           month: templateContext.month,
           numWeeks: template.numWeeks,
           categoryId: templateContext.category.id,
+          ...ceilingOptions,
         })
       : await getCategoryAverage({
           month: templateContext.month,
           maxMonths: template.numMonths,
           categoryId: templateContext.category.id,
+          ...ceilingOptions,
         });
     // negate as sheet value is cost ie negative
     if (average < 0) {

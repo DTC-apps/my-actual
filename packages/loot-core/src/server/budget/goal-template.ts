@@ -1,6 +1,7 @@
 import { logger } from '#platform/server/log';
 import { aqlQuery } from '#server/aql';
 import * as db from '#server/db';
+import * as sheet from '#server/sheet';
 import { batchMessages } from '#server/sync';
 // @ts-strict-ignore
 import * as monthUtils from '#shared/months';
@@ -235,9 +236,18 @@ async function setGoals(month: string, templateGoal: TemplateGoal[]) {
   });
 }
 
+type TemplateError = {
+  category: CategoryEntity;
+  message: string;
+};
+
+function formatError({ category, message }: TemplateError): string {
+  return `${category.name}: ${message}`;
+}
+
 type ComputedTemplates = {
   contexts: CategoryTemplateContext[];
-  errors: string[];
+  errors: TemplateError[];
   orphanGoals: TemplateGoal[];
   warnings: string[];
 };
@@ -247,7 +257,18 @@ async function computeTemplates(
   force: boolean,
   categoryTemplates: Record<CategoryEntity['id'], Template[]>,
   categories: CategoryEntity[] = [],
-  skipAvailableClamp: boolean = false,
+  {
+    skipAvailableClamp = false,
+    assumeBalanceSpent = false,
+    skipRemainder = false,
+    collectRunErrors = false,
+  }: {
+    skipAvailableClamp?: boolean;
+    assumeBalanceSpent?: boolean;
+    skipRemainder?: boolean;
+    /** Report a category that fails while running instead of throwing */
+    collectRunErrors?: boolean;
+  } = {},
 ): Promise<ComputedTemplates> {
   // setup categories
   const isTracking = isTrackingBudget();
@@ -263,7 +284,7 @@ async function computeTemplates(
     isTracking ? `total-saved` : `to-budget`,
   );
   const prioritiesSet = new Set<number>();
-  const errors: string[] = [];
+  const errors: TemplateError[] = [];
   const orphanGoals: TemplateGoal[] = [];
   const warnings: string[] = [];
   const currentMonth = monthUtils.currentMonth();
@@ -283,6 +304,7 @@ async function computeTemplates(
           month,
           budgeted,
           skipAvailableClamp,
+          assumeBalanceSpent,
         );
         // budgeting ahead of a target that hasn't passed yet isn't worth a nudge
         templateContext
@@ -307,7 +329,7 @@ async function computeTemplates(
         templateContext.getPriorities().forEach(p => prioritiesSet.add(p));
         templateContexts.push(templateContext);
       } catch (e) {
-        errors.push(`${category.name}: ${e.message}`);
+        errors.push({ category, message: e.message });
       }
 
       // do a reset of the goals that are orphaned
@@ -329,16 +351,23 @@ async function computeTemplates(
   for (const priority of priorities) {
     const availStart = availBudget;
     for (const templateContext of templateContexts) {
-      const budget = await templateContext.runTemplatesForPriority(
-        priority,
-        availBudget,
-        availStart,
-      );
-      availBudget -= budget;
+      try {
+        const budget = await templateContext.runTemplatesForPriority(
+          priority,
+          availBudget,
+          availStart,
+        );
+        availBudget -= budget;
+      } catch (e) {
+        if (!collectRunErrors) throw e;
+        errors.push({ category: templateContext.category, message: e.message });
+      }
     }
   }
 
-  distributeRemainder(templateContexts, availBudget);
+  if (!skipRemainder) {
+    distributeRemainder(templateContexts, availBudget);
+  }
 
   return { contexts: templateContexts, errors, orphanGoals, warnings };
 }
@@ -373,7 +402,7 @@ async function processTemplate(
     return {
       sticky: true,
       message: 'template-errors',
-      pre: errors.join(`\n\n`),
+      pre: errors.map(formatError).join(`\n\n`),
     };
   }
 
@@ -432,13 +461,14 @@ export async function dryRunCategoryTemplate({
     q('categories').filter({ id: categoryId }).select('*'),
   );
   if (categoryData.length === 0) return empty;
-  const { contexts, errors } = await computeTemplates(
+  const { contexts, errors: templateErrors } = await computeTemplates(
     month,
     true,
     { [categoryId]: templates },
     categoryData,
-    true,
+    { skipAvailableClamp: true },
   );
+  const errors = templateErrors.map(formatError);
   const ctx = contexts.find(c => c.category.id === categoryId);
   if (!ctx) return { ...empty, errors };
   const values = ctx.getValues();
@@ -471,4 +501,111 @@ async function getMonthGoal(
     logger.warn(`Could not work out the goal for category ${categoryId}`, e);
     return noGoal;
   }
+}
+
+export type NextMonthCeiling = {
+  /** The most the counted categories' automations can ask for next month */
+  ceiling: number;
+  /** What is left of the money available to next month after the ceiling */
+  toSpare: number;
+  categories: Array<{
+    id: CategoryEntity['id'];
+    name: string;
+    amount: number;
+    /** Has a percentage of income, which can grow as more income arrives */
+    dependsOnIncome: boolean;
+  }>;
+  /** How many categories have no active automation asking for a set amount */
+  uncountedCategories: number;
+  /** Categories whose automations can't run, with the reason */
+  failed: Array<{ id: CategoryEntity['id']; name: string; message: string }>;
+};
+
+// Whether the templates ask for an amount of their own, rather than only
+// tracking a goal or taking whatever money is left over
+function asksForAmount(templates: Template[] | undefined): boolean {
+  return !!templates?.some(
+    t =>
+      t.directive === 'template' &&
+      t.type !== 'limit' &&
+      t.type !== 'remainder',
+  );
+}
+
+/**
+ * Works out the most the automations can ask for in the month after `month`,
+ * however much of the capped categories' balances is spent before then.
+ * Read-only: note templates are used as they were last stored.
+ */
+export async function getNextMonthCeiling({
+  month,
+}: {
+  month: string;
+}): Promise<NextMonthCeiling> {
+  await sheet.waitOnSpreadsheet();
+
+  const nextMonth = monthUtils.nextMonth(month);
+  const nextSheet = monthUtils.sheetForMonth(nextMonth);
+  const categoryTemplates = await getTemplates();
+  const expenseCategories = (await getCategories()).filter(c => !c.is_income);
+  const automated = expenseCategories.filter(c =>
+    asksForAmount(categoryTemplates[c.id]),
+  );
+
+  async function compute(categories: CategoryEntity[]) {
+    // computeTemplates takes an empty list to mean every category
+    if (categories.length === 0) return { contexts: [], errors: [] };
+    return computeTemplates(nextMonth, true, categoryTemplates, categories, {
+      skipAvailableClamp: true,
+      assumeBalanceSpent: true,
+      skipRemainder: true,
+      collectRunErrors: true,
+    });
+  }
+
+  // A failure spoils the whole run, so go again without the categories that
+  // failed. Some only fail once the ones that can't be set up are gone.
+  const failures = new Map<CategoryEntity['id'], TemplateError>();
+  let { contexts, errors } = await compute(automated);
+  while (errors.length > 0) {
+    errors.forEach(error => {
+      if (!failures.has(error.category.id)) {
+        failures.set(error.category.id, error);
+      }
+    });
+    ({ contexts, errors } = await compute(
+      automated.filter(({ id }) => !failures.has(id)),
+    ));
+  }
+
+  const categories = contexts.map(context => ({
+    id: context.category.id,
+    name: context.category.name,
+    // A category may hand money back, but that isn't certain until next month
+    amount: Math.max(0, context.getValues().budgeted),
+    dependsOnIncome: categoryTemplates[context.category.id].some(
+      t => t.type === 'percentage',
+    ),
+  }));
+  const ceiling = categories.reduce((sum, { amount }) => sum + amount, 0);
+
+  // Already taken out of next month's To Budget, but part of the ceiling
+  let alreadyBudgeted = 0;
+  for (const { id } of categories) {
+    alreadyBudgeted += await getSheetValue(nextSheet, `budget-${id}`);
+  }
+  const toBudget = await getSheetValue(nextSheet, 'to-budget');
+
+  return {
+    ceiling,
+    toSpare: toBudget + alreadyBudgeted - ceiling,
+    categories,
+    uncountedCategories:
+      expenseCategories.length - categories.length - failures.size,
+    failed: [...failures.values()].map(({ category, message }) => ({
+      id: category.id,
+      name: category.name,
+      message,
+    })),
+  };
 }

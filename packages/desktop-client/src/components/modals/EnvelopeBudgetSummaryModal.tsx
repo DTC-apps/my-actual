@@ -10,6 +10,7 @@ import {
 } from '@actual-app/core/shared/months';
 import type { CategoryEntity } from '@actual-app/core/types/models/category';
 
+import { NextMonthCeiling } from '#components/budget/envelope/budgetsummary/NextMonthCeiling';
 import { ToBudgetAmount } from '#components/budget/envelope/budgetsummary/ToBudgetAmount';
 import { TotalsList } from '#components/budget/envelope/budgetsummary/TotalsList';
 import { useEnvelopeSheetValue } from '#components/budget/envelope/EnvelopeBudgetComponents';
@@ -144,6 +145,11 @@ export function EnvelopeBudgetSummaryModal({
               prevMonthName={prevMonthName}
               style={{ ...styles.mediumText, marginTop: spacing.lg }}
               isTotalsListTooltipDisabled
+            />
+            <NextMonthCeiling
+              month={month}
+              isBreakdownInline
+              style={{ ...styles.mediumText, marginTop: spacing.lg }}
             />
           </View>
           <ToBudgetSheetActions

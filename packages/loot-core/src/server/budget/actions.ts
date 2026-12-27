@@ -393,13 +393,20 @@ export async function getCategoryAverage({
   month,
   maxMonths,
   categoryId,
+  assumeBalanceSpent = false,
 }: {
   month: string;
   maxMonths: number;
   categoryId: string;
+  /**
+   * Average the months that will count once `month` starts. The month before
+   * it may still be under way, so all its remaining balance counts as spent.
+   */
+  assumeBalanceSpent?: boolean;
 }): Promise<number> {
+  const lastMonth = monthUtils.prevMonth(month);
   const months = await getAverageMonths({
-    month,
+    firstMonth: assumeBalanceSpent ? lastMonth : getAverageStartMonth(month),
     maxMonths,
     categoryId,
   });
@@ -414,6 +421,13 @@ export async function getCategoryAverage({
       'sum-amount-' + categoryId,
     );
   }
+  if (assumeBalanceSpent) {
+    const balance = await getSheetValue(
+      monthUtils.sheetForMonth(lastMonth),
+      'leftover-' + categoryId,
+    );
+    sumAmount -= Math.max(0, balance);
+  }
   return Math.round(sumAmount / months.length);
 }
 
@@ -426,16 +440,30 @@ export async function getCategoryWeeklyAverage({
   month,
   numWeeks,
   categoryId,
+  assumeBalanceSpent = false,
 }: {
   month: string;
   numWeeks: number;
   categoryId: string;
+  /** Same as for `getCategoryAverage`, with the weeks before `month` */
+  assumeBalanceSpent?: boolean;
 }): Promise<number> {
   const fullWindow = getWeeklyAverageWindow({
     month,
     numWeeks,
-    today: monthUtils.currentDay(),
+    today: assumeBalanceSpent
+      ? monthUtils.firstDayOfMonth(month)
+      : monthUtils.currentDay(),
   });
+  const balanceToSpend = assumeBalanceSpent
+    ? Math.max(
+        0,
+        await getSheetValue(
+          monthUtils.sheetForMonth(monthUtils.prevMonth(month)),
+          'leftover-' + categoryId,
+        ),
+      )
+    : 0;
 
   const firstActivity = await db.first<{ date: number | null }>(
     `SELECT MIN(t.date) AS date
@@ -451,7 +479,8 @@ export async function getCategoryWeeklyAverage({
     firstActivity?.date == null ? null : db.fromDateRepr(firstActivity.date),
   );
   if (window == null) {
-    return 0;
+    // Without earlier transactions, the balance could all go in the last week
+    return -balanceToSpend;
   }
 
   // Same filters as the `sum-amount` cells so weekly and monthly averages
@@ -467,19 +496,18 @@ export async function getCategoryWeeklyAverage({
     [categoryId, db.toDateRepr(window.start), db.toDateRepr(window.end)],
   );
 
-  return safeNumber(total?.amount ?? 0) / window.numWeeks;
+  return (safeNumber(total?.amount ?? 0) - balanceToSpend) / window.numWeeks;
 }
 
 async function getAverageMonths({
-  month,
+  firstMonth,
   maxMonths,
   categoryId,
 }: {
-  month: string;
+  firstMonth: string;
   maxMonths: number;
   categoryId: string;
 }): Promise<string[]> {
-  const firstMonth = getAverageStartMonth(month);
   const firstActivityMonth = await getFirstActivityMonth({
     categoryId,
     endMonth: firstMonth,
