@@ -5,6 +5,7 @@ import { fetch } from 'undici';
 import type { RequestInit, Response } from 'undici';
 
 import { BankFactory } from '#app-enablebanking/bank-factory';
+import type { EnableBankingAspsp as BankIdentity } from '#app-enablebanking/banks/bank.interface';
 import {
   EnableBankingError,
   handleEnableBankingError,
@@ -84,7 +85,7 @@ export type BankSyncTransaction = EnableBankingTransaction & {
   booked: boolean;
 };
 
-type BankSyncBalance = {
+export type BankSyncBalance = {
   balanceAmount: { amount: number; currency: string };
   balanceType: string;
   referenceDate?: string;
@@ -323,6 +324,35 @@ export function normalizeBalance(bal: EnableBankingBalance): BankSyncBalance {
   };
 }
 
+// Preserve the available-balance preference, but do not use an opening balance
+// when the bank also reports a more recent booked balance.
+export function getPreferredBalance(
+  balances: BankSyncBalance[],
+  aspsp?: BankIdentity,
+): BankSyncBalance | undefined {
+  const availableBalance = balances.find(b => b.balanceType === 'CLAV');
+  if (availableBalance) {
+    return availableBalance;
+  }
+
+  const bookedBalances = balances
+    .filter(b => b.balanceType === 'CLBD' || b.balanceType === 'ITBD')
+    .sort((a, b) => {
+      const dateOrder = (b.referenceDate ?? '').localeCompare(
+        a.referenceDate ?? '',
+      );
+      if (dateOrder !== 0) {
+        return dateOrder;
+      }
+      // An interim balance can include bookings after the closing balance.
+      return (
+        Number(b.balanceType === 'ITBD') - Number(a.balanceType === 'ITBD')
+      );
+    });
+
+  return bookedBalances[0] ?? BankFactory(aspsp).getFallbackBalance(balances);
+}
+
 export function normalizeAccount(
   account: EnableBankingSessionAccount,
   aspsp?: { name?: string },
@@ -383,7 +413,7 @@ export const enableBankingService = {
     // Respect the ASPSP's maximum_consent_validity (in seconds) if provided,
     // capping at our default of 90 days.
     const consentMs =
-      maxConsentValidity != null && maxConsentValidity > 0
+      maxConsentValidity !== undefined && maxConsentValidity > 0
         ? Math.min(maxConsentValidity * 1000, defaultMs)
         : defaultMs;
 
@@ -400,6 +430,8 @@ export const enableBankingService = {
           valid_until: validUntil.toISOString(),
           balances: true,
           transactions: true,
+          transactions_extended_history:
+            BankFactory(aspsp).transactionsExtendedHistory,
         },
         psu_type: psuType,
       },

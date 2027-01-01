@@ -1,5 +1,4 @@
-// @ts-strict-ignore
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Form } from 'react-aria-components';
 import { Trans, useTranslation } from 'react-i18next';
@@ -18,8 +17,14 @@ import {
   integerToAmount,
   toRelaxedNumber,
 } from '@actual-app/core/shared/util';
+import { useQueryClient } from '@tanstack/react-query';
 
+import { accountGroupQueries } from '#account-groups';
 import { useCreateAccountMutation } from '#accounts';
+import {
+  AccountGroupAutocomplete,
+  NEW_ACCOUNT_GROUP_ID,
+} from '#components/autocomplete/AccountGroupAutocomplete';
 import { Link } from '#components/common/Link';
 import {
   Modal,
@@ -32,30 +37,49 @@ import { Checkbox } from '#components/forms';
 import { CalculatorAmountInput } from '#components/mobile/transactions/CalculatorAmountInput';
 import { CALCULATOR_KEYBOARD_HEIGHT } from '#components/mobile/transactions/CalculatorKeyboard';
 import { validateAccountName } from '#components/util/accountValidation';
+import { useAccountGroups } from '#hooks/useAccountGroups';
 import { useAccounts } from '#hooks/useAccounts';
-import { useFeatureFlag } from '#hooks/useFeatureFlag';
 import { useNavigate } from '#hooks/useNavigate';
 import { useSyncServerStatus } from '#hooks/useSyncServerStatus';
 import { closeModal } from '#modals/modalsSlice';
+import type { Modal as ModalType } from '#modals/modalsSlice';
 import { useDispatch } from '#redux';
 
-export function CreateLocalAccountModal() {
+const PENDING_GROUP_ID = 'pending-new-group';
+
+type CreateLocalAccountModalProps = NonNullable<
+  Extract<ModalType, { name: 'add-local-account' }>['options']
+>;
+
+export function CreateLocalAccountModal({
+  accountGroupId: initialAccountGroupId,
+  offBudget: initialOffBudget = false,
+}: CreateLocalAccountModalProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const dispatch = useDispatch();
   const isUsingServer = useSyncServerStatus() !== 'no-server';
   const { data: accounts = [] } = useAccounts();
+  const { data: groups = [] } = useAccountGroups();
+  const queryClient = useQueryClient();
   const [name, setName] = useState('');
-  const [offbudget, setOffbudget] = useState(false);
+  const [offbudget, setOffbudget] = useState(initialOffBudget);
   const [balance, setBalance] = useState('0');
+  const balanceId = useId();
   const { isNarrowWidth } = useResponsive();
-  const isCalculatorEnabled =
-    useFeatureFlag('mobileCalculator') && isNarrowWidth;
+  const [accountGroupId, setAccountGroupId] = useState(
+    initialAccountGroupId ?? null,
+  );
+  const [newGroupName, setNewGroupName] = useState<string | null>(null);
+  const groupOptions =
+    newGroupName == null
+      ? groups
+      : [...groups, { id: PENDING_GROUP_ID, name: newGroupName }];
 
-  const [nameError, setNameError] = useState(null);
+  const [nameError, setNameError] = useState<string | null>(null);
   const [balanceError, setBalanceError] = useState(false);
 
-  const validateBalance = balance => !isNaN(parseFloat(balance));
+  const validateBalance = (balance: string) => !isNaN(parseFloat(balance));
 
   const validateAndSetName = (name: string) => {
     const nameError = validateAccountName(name, '', accounts);
@@ -83,9 +107,20 @@ export function CreateLocalAccountModal() {
           name,
           balance: toRelaxedNumber(balance),
           offBudget: offbudget,
+          accountGroupId:
+            accountGroupId !== PENDING_GROUP_ID ? accountGroupId : null,
+          newAccountGroupName:
+            accountGroupId === PENDING_GROUP_ID
+              ? (newGroupName ?? undefined)
+              : undefined,
         },
         {
           onSuccess: id => {
+            if (accountGroupId === PENDING_GROUP_ID) {
+              void queryClient.invalidateQueries({
+                queryKey: accountGroupQueries.lists(),
+              });
+            }
             dispatch(closeModal());
             void navigate('/accounts/' + id);
           },
@@ -98,7 +133,7 @@ export function CreateLocalAccountModal() {
       name="add-local-account"
       wrapperProps={{
         // Keeps the whole form, down to its buttons, above the open keypad
-        style: isCalculatorEnabled
+        style: isNarrowWidth
           ? { paddingBottom: CALCULATOR_KEYBOARD_HEIGHT }
           : undefined,
       }}
@@ -221,9 +256,46 @@ export function CreateLocalAccountModal() {
                 </View>
               </View>
 
-              <InlineField label={t('Balance')} width="100%">
-                {isCalculatorEnabled ? (
+              <InlineField label={t('Group')} width="100%">
+                <View style={{ flex: 1 }}>
+                  <AccountGroupAutocomplete
+                    groups={groupOptions}
+                    value={accountGroupId}
+                    inputProps={{
+                      'aria-label': t('Account group'),
+                      placeholder: t('None'),
+                    }}
+                    onSelect={(groupId, rawValue) => {
+                      if (
+                        groupId === NEW_ACCOUNT_GROUP_ID &&
+                        rawValue.trim() !== ''
+                      ) {
+                        setNewGroupName(rawValue.trim());
+                        setAccountGroupId(PENDING_GROUP_ID);
+                        return;
+                      }
+                      if (groupId === PENDING_GROUP_ID) {
+                        return;
+                      }
+                      setNewGroupName(null);
+                      setAccountGroupId(
+                        groupId && groupId !== NEW_ACCOUNT_GROUP_ID
+                          ? groupId
+                          : null,
+                      );
+                    }}
+                  />
+                </View>
+              </InlineField>
+
+              <InlineField
+                label={t('Balance')}
+                width="100%"
+                htmlFor={balanceId}
+              >
+                {isNarrowWidth ? (
                   <CalculatorAmountInput
+                    id={balanceId}
                     variant="signed"
                     value={toRelaxedNumber(balance)}
                     // Whole cents with two decimals read the same in every
@@ -237,6 +309,7 @@ export function CreateLocalAccountModal() {
                   />
                 ) : (
                   <Input
+                    id={balanceId}
                     name="balance"
                     inputMode="decimal"
                     value={balance}

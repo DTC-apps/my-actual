@@ -1,4 +1,3 @@
-// @ts-strict-ignore
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
@@ -9,6 +8,7 @@ import {
   SyncRequestSchema,
   toBinary,
 } from '@actual-app/crdt';
+import type { SyncRequest } from '@actual-app/crdt';
 import request from 'supertest';
 
 import { getAccountDb } from './account-db';
@@ -18,7 +18,13 @@ import { getPathForUserFile, isValidFileId } from './util/paths';
 const ADMIN_ROLE = 'ADMIN';
 const OTHER_USER_ID = 'otherUser';
 
-const createUser = (userId, userName, role, owner = 0, enabled = 1) => {
+const createUser = (
+  userId: string,
+  userName: string,
+  role: string,
+  owner = 0,
+  enabled = 1,
+) => {
   getAccountDb().mutate(
     'INSERT INTO users (id, user_name, display_name, enabled, owner, role) VALUES (?, ?, ?, ?, ?, ?)',
     [userId, userName, `${userName} display`, enabled, owner, role],
@@ -724,6 +730,45 @@ describe('/upload-user-file', () => {
 
     expect(res.statusCode).toEqual(403);
     expect(res.text).toEqual('file-access-not-allowed');
+  });
+
+  it('returns 400 for a new fileId that differs from an existing one only by case', async () => {
+    const suffix = generateFileId();
+    const fileId = `a${suffix}`;
+    const variantId = `A${suffix}`;
+    if (!isValidFileId(fileId) || !isValidFileId(variantId)) {
+      throw new Error('Generated fileId is invalid');
+    }
+    fs.writeFileSync(getPathForUserFile(fileId), 'existing content');
+    getAccountDb().mutate(
+      'INSERT INTO files (id, group_id, sync_version, name, deleted, owner) VALUES (?, ?, ?, ?, 0, ?)',
+      [fileId, 'group-id', 2, 'existing.txt', OTHER_USER_ID],
+    );
+    onTestFinished(() => {
+      for (const id of [fileId, variantId]) {
+        try {
+          fs.unlinkSync(getPathForUserFile(id));
+        } catch {}
+      }
+    });
+
+    const res = await request(app)
+      .post('/upload-user-file')
+      .set('Content-Type', 'application/encrypted-file')
+      .set('x-actual-token', 'valid-token-user')
+      .set('x-actual-file-id', variantId)
+      .set('x-actual-name', 'hacked.txt')
+      .set('x-actual-format', '2')
+      .send(Buffer.from('overwrite content'));
+
+    expect(res.statusCode).toEqual(400);
+    expect(res.text).toEqual('fileId conflicts with an existing file');
+    expect(fs.readFileSync(getPathForUserFile(fileId), 'utf8')).toEqual(
+      'existing content',
+    );
+    expect(
+      getAccountDb().first('SELECT id FROM files WHERE id = ?', [variantId]),
+    ).toBeFalsy();
   });
 
   it("allows an admin to overwrite another user's file", async () => {
@@ -1534,6 +1579,17 @@ describe('/sync', () => {
     expect(res.text).toEqual('file-not-found');
   });
 
+  it('returns 400 file-not-found if the request has no file id', async () => {
+    // A budget that was never uploaded has no ids to send. Clients rely on
+    // this answer to offer registering the budget with the server.
+    const syncRequest = createMinimalSyncRequest('', '', '');
+
+    const res = await sendSyncRequest(syncRequest);
+
+    expect(res.statusCode).toEqual(400);
+    expect(res.text).toEqual('file-not-found');
+  });
+
   it('returns 400 if the file sync version is old', async () => {
     const fileId = crypto.randomBytes(16).toString('hex');
     const groupId = 'group-id';
@@ -1565,7 +1621,7 @@ describe('/sync', () => {
 
     addMockFile(fileId, groupId, keyId, JSON.stringify({ keyId }), syncVersion);
 
-    const syncRequest = createMinimalSyncRequest(fileId, groupId, keyId);
+    const syncRequest = createMinimalSyncRequest(fileId, '', keyId);
 
     const res = await sendSyncRequest(syncRequest);
 
@@ -1720,7 +1776,11 @@ function addMockFile(
   );
 }
 
-function createMinimalSyncRequest(fileId, groupId, keyId) {
+function createMinimalSyncRequest(
+  fileId: string,
+  groupId: string,
+  keyId: string,
+) {
   return create(SyncRequestSchema, {
     fileId,
     groupId,
@@ -1743,7 +1803,10 @@ function createMessage(timestamp: string) {
   });
 }
 
-async function sendSyncRequest(syncRequest, token = 'valid-token') {
+async function sendSyncRequest(
+  syncRequest: SyncRequest,
+  token = 'valid-token',
+) {
   const serializedRequest = toBinary(SyncRequestSchema, syncRequest);
   // Convert Uint8Array to Buffer
   const bufferRequest = Buffer.from(serializedRequest);

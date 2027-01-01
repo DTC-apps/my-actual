@@ -1,4 +1,3 @@
-// @ts-strict-ignore
 import React from 'react';
 
 import { theme } from '@actual-app/components/theme';
@@ -10,6 +9,7 @@ import { RenderMonths } from './RenderMonths';
 import { SidebarGroup } from './SidebarGroup';
 
 import { useBudgetComponents } from '.';
+import type { CategoryGroupMonthProps } from '.';
 
 type IncomeGroupProps = {
   group: CategoryGroupEntity;
@@ -23,6 +23,7 @@ type IncomeGroupProps = {
   ) => void;
   onToggleCollapse: (id: CategoryGroupEntity['id']) => void;
   onShowNewCategory: (groupId: CategoryGroupEntity['id']) => void;
+  onBudgetAction?: CategoryGroupMonthProps['onBudgetAction'];
 };
 
 export function IncomeGroup({
@@ -34,6 +35,7 @@ export function IncomeGroup({
   onSortCategories,
   onToggleCollapse,
   onShowNewCategory,
+  onBudgetAction,
 }: IncomeGroupProps) {
   const { IncomeGroupComponent: MonthComponent } = useBudgetComponents();
   return (
@@ -47,11 +49,11 @@ export function IncomeGroup({
       <SidebarGroup
         group={group}
         collapsed={collapsed}
-        editing={
+        editing={Boolean(
           editingCell &&
           editingCell.cell === 'name' &&
-          editingCell.id === group.id
-        }
+          editingCell.id === group.id,
+        )}
         onEdit={onEditName}
         onSave={onSave}
         onSortCategories={onSortCategories}
@@ -59,7 +61,13 @@ export function IncomeGroup({
         onShowNewCategory={onShowNewCategory}
       />
       <RenderMonths>
-        {({ month }) => <MonthComponent month={month} group={group} />}
+        {({ month }) => (
+          <MonthComponent
+            month={month}
+            group={group}
+            onBudgetAction={onBudgetAction}
+          />
+        )}
       </RenderMonths>
     </Row>
   );

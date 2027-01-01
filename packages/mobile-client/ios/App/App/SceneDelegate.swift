@@ -8,10 +8,33 @@ import Capacitor
 class SceneDelegate: UIResponder, UIWindowSceneDelegate, UIGestureRecognizerDelegate {
 
     var window: UIWindow?
+    private var shortcutObserver: NSObjectProtocol?
     private var backSwipe: UIScreenEdgePanGestureRecognizer?
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         SceneDelegateProxy.shared.scene(scene, willConnectTo: session, options: connectionOptions)
+        AppLock.shared.sceneWillConnect(scene)
+
+        // On cold launch the App plugin starts listening after scene connection.
+        if let shortcut = connectionOptions.shortcutItem {
+            shortcutObserver = NotificationCenter.default.addObserver(
+                forName: .capacitorViewDidAppear, object: nil, queue: .main
+            ) { [weak self] _ in
+                guard let self, let observer = self.shortcutObserver else { return }
+                NotificationCenter.default.removeObserver(observer)
+                self.shortcutObserver = nil
+                _ = self.openShortcut(shortcut)
+            }
+        }
+    }
+
+    func windowScene(_ windowScene: UIWindowScene, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(openShortcut(shortcutItem))
+    }
+
+    private func openShortcut(_ shortcut: UIApplicationShortcutItem) -> Bool {
+        guard let url = URL(string: shortcut.type) else { return false }
+        return ApplicationDelegateProxy.shared.application(UIApplication.shared, open: url)
     }
 
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
@@ -28,6 +51,7 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate, UIGestureRecognizerDele
     // only on a page header. A recognizer attached to the web view is held
     // back the same way, hence the window.
     func sceneDidBecomeActive(_ scene: UIScene) {
+        AppLock.shared.sceneDidBecomeActive(scene)
         guard backSwipe == nil, let window = window else {
             return
         }
@@ -54,6 +78,14 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate, UIGestureRecognizerDele
             return
         }
         (window?.rootViewController as? CAPBridgeViewController)?.webView?.goBack()
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        AppLock.shared.sceneWillResignActive(scene)
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        AppLock.shared.sceneDidEnterBackground(scene)
     }
 
 }

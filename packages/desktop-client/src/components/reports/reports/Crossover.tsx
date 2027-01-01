@@ -57,12 +57,12 @@ export const defaultTimeFrame = {
 
 export function Crossover() {
   const params = useParams();
-  const { data: widget, isPending } = useDashboardWidget<CrossoverWidget>({
+  const { data: widget, isLoading } = useDashboardWidget<CrossoverWidget>({
     id: params.id,
     type: 'crossover-card',
   });
 
-  if (isPending) {
+  if (isLoading) {
     return <LoadingIndicator />;
   }
 
@@ -299,7 +299,7 @@ function CrossoverInner({ widget }: CrossoverInnerProps) {
         widget: {
           id: widget.id,
           meta: {
-            ...(widget.meta ?? {}),
+            ...widget.meta,
             expenseCategoryIds: selectedExpenseCategories.map(c => c.id),
             incomeAccountIds: selectedIncomeAccountIds,
             safeWithdrawalRate: swr,
@@ -423,7 +423,7 @@ function CrossoverInner({ widget }: CrossoverInnerProps) {
       widget: {
         id: widget.id,
         meta: {
-          ...(widget.meta ?? {}),
+          ...widget.meta,
           name,
         },
       },
@@ -1032,7 +1032,10 @@ function CrossoverInner({ widget }: CrossoverInnerProps) {
                   >
                     <Trans>
                       Using calculated historical return of{' '}
-                      {(historicalReturn * 100).toFixed(1)}%
+                      {{
+                        percent: (historicalReturn * 100).toFixed(1),
+                      }}
+                      %
                     </Trans>
                   </div>
                 )}

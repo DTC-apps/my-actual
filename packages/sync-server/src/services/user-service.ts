@@ -1,7 +1,6 @@
-// @ts-strict-ignore
 import { getAccountDb, isAdmin } from '#account-db';
 
-export function getUserByUsername(userName) {
+export function getUserByUsername(userName: string) {
   if (!userName || typeof userName !== 'string') {
     return null;
   }
@@ -12,7 +11,7 @@ export function getUserByUsername(userName) {
   return id || null;
 }
 
-export function getUserById(userId) {
+export function getUserById(userId: string) {
   if (!userId) {
     return null;
   }
@@ -21,7 +20,7 @@ export function getUserById(userId) {
   return id || null;
 }
 
-export function getFileById(fileId) {
+export function getFileById(fileId: string) {
   if (!fileId) {
     return null;
   }
@@ -31,7 +30,7 @@ export function getFileById(fileId) {
   return id || null;
 }
 
-export function validateRole(roleId) {
+export function validateRole(roleId: string) {
   const possibleRoles = ['BASIC', 'ADMIN'];
   return possibleRoles.some(a => a === roleId);
 }
@@ -43,10 +42,14 @@ export function getOwnerCount(): number {
   return ownerCount;
 }
 
+// Prefer the owner created by the first OpenID login. Until there is one (for
+// example when an admin added the users before anyone logged in through
+// OpenID), fall back to the owner that the multi-user migration created for
+// password login, which has an empty user name.
 export function getOwnerId() {
   const { id } =
     getAccountDb().first(
-      `SELECT users.id FROM users WHERE users.user_name <> '' and users.owner = 1`,
+      `SELECT users.id FROM users WHERE users.owner = 1 ORDER BY users.user_name = '' LIMIT 1`,
     ) || {};
   return id;
 }
@@ -59,7 +62,13 @@ export function getAllUsers() {
   );
 }
 
-export function insertUser(userId, userName, displayName, enabled, role) {
+export function insertUser(
+  userId: string,
+  userName: string,
+  displayName: string | null,
+  enabled: number,
+  role: string,
+) {
   getAccountDb().mutate(
     'INSERT INTO users (id, user_name, display_name, enabled, owner, role) VALUES (?, ?, ?, ?, 0, ?)',
     [userId, userName, displayName, enabled, role],
@@ -67,11 +76,11 @@ export function insertUser(userId, userName, displayName, enabled, role) {
 }
 
 export function updateUserWithRole(
-  userId,
-  userName,
-  displayName,
-  enabled,
-  roleId,
+  userId: string,
+  userName: string,
+  displayName: string | null,
+  enabled: number,
+  roleId: string,
 ) {
   getAccountDb().transaction(() => {
     getAccountDb().mutate(
@@ -85,7 +94,7 @@ export function updateUserWithRole(
   });
 }
 
-export function deleteUser(userId) {
+export function deleteUser(userId: string) {
   return getAccountDb().transaction(() => {
     const { changes } = getAccountDb().mutate(
       'DELETE FROM users WHERE id = ? and owner = 0',
@@ -97,17 +106,19 @@ export function deleteUser(userId) {
     return changes;
   });
 }
-export function deleteUserAccess(userId) {
+export function deleteUserAccess(userId: string) {
   try {
     return getAccountDb().mutate('DELETE FROM user_access WHERE user_id = ?', [
       userId,
     ]).changes;
   } catch (error) {
-    throw new Error(`Failed to delete user access: ${error.message}`);
+    throw new Error(`Failed to delete user access: ${getErrorMessage(error)}`, {
+      cause: error,
+    });
   }
 }
 
-export function transferAllFilesFromUser(ownerId, oldUserId) {
+export function transferAllFilesFromUser(ownerId: string, oldUserId: string) {
   if (!ownerId || !oldUserId) {
     throw new Error('Invalid user IDs');
   }
@@ -123,11 +134,13 @@ export function transferAllFilesFromUser(ownerId, oldUserId) {
       ]);
     });
   } catch (error) {
-    throw new Error(`Failed to transfer files: ${error.message}`);
+    throw new Error(`Failed to transfer files: ${getErrorMessage(error)}`, {
+      cause: error,
+    });
   }
 }
 
-export function updateFileOwner(ownerId, fileId) {
+export function updateFileOwner(ownerId: string, fileId: string) {
   if (!ownerId || !fileId) {
     throw new Error('Invalid parameters');
   }
@@ -143,11 +156,17 @@ export function updateFileOwner(ownerId, fileId) {
       revokeApiKeysWithoutBudgetAccess();
     });
   } catch (error) {
-    throw new Error(`Failed to update file owner: ${error.message}`);
+    throw new Error(`Failed to update file owner: ${getErrorMessage(error)}`, {
+      cause: error,
+    });
   }
 }
 
-export function getUserAccess(fileId, userId, isAdmin) {
+export function getUserAccess(
+  fileId: string,
+  userId: string,
+  isAdmin: boolean,
+) {
   return getAccountDb().all(
     `SELECT users.id as userId, user_name as userName, files.owner, display_name as displayName
      FROM users
@@ -184,7 +203,7 @@ export function revokeApiKeysWithoutBudgetAccess() {
   }
 }
 
-export function countUserAccess(fileId, userId) {
+export function countUserAccess(fileId: string, userId: string) {
   const { accessCount } =
     getAccountDb().first(
       `SELECT COUNT(*) as accessCount
@@ -199,7 +218,7 @@ export function countUserAccess(fileId, userId) {
   return accessCount || 0;
 }
 
-export function checkFilePermission(fileId, userId) {
+export function checkFilePermission(fileId: string, userId: string) {
   return (
     getAccountDb().first(
       `SELECT 1 as granted
@@ -210,7 +229,7 @@ export function checkFilePermission(fileId, userId) {
   );
 }
 
-export function addUserAccess(userId, fileId) {
+export function addUserAccess(userId: string, fileId: string) {
   if (!userId || !fileId) {
     throw new Error('Invalid parameters');
   }
@@ -225,14 +244,16 @@ export function addUserAccess(userId, fileId) {
       [userId, fileId],
     );
   } catch (error) {
-    if (error.message.includes('UNIQUE constraint')) {
-      throw new Error('Access already exists');
+    if (getErrorMessage(error).includes('UNIQUE constraint')) {
+      throw new Error('Access already exists', { cause: error });
     }
-    throw new Error(`Failed to add user access: ${error.message}`);
+    throw new Error(`Failed to add user access: ${getErrorMessage(error)}`, {
+      cause: error,
+    });
   }
 }
 
-export function deleteUserAccessByFileId(userIds, fileId) {
+export function deleteUserAccessByFileId(userIds: string[], fileId: string) {
   if (!Array.isArray(userIds) || userIds.length === 0) {
     throw new Error('The provided userIds must be a non-empty array.');
   }
@@ -254,13 +275,15 @@ export function deleteUserAccessByFileId(userIds, fileId) {
       revokeApiKeysWithoutBudgetAccess();
     });
   } catch (error) {
-    throw new Error(`Failed to delete user access: ${error.message}`);
+    throw new Error(`Failed to delete user access: ${getErrorMessage(error)}`, {
+      cause: error,
+    });
   }
 
   return totalChanges;
 }
 
-export function getAllUserAccess(fileId) {
+export function getAllUserAccess(fileId: string) {
   //This can't be used here until we can create user invite links:
   //const isLoginMode = config.get('userCreationMode') === 'login';
   const isLoginMode = false;
@@ -289,4 +312,8 @@ export function getOpenIDConfig() {
     getAccountDb().first(`SELECT * FROM auth WHERE method = ?`, ['openid']) ||
     null
   );
+}
+
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

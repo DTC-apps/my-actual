@@ -1,7 +1,7 @@
 import { setNumberFormat } from '@actual-app/core/shared/util';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createTestAppStore, TestProviders } from '#mocks';
 import { mergeSyncedPrefs } from '#prefs/prefsSlice';
@@ -9,19 +9,22 @@ import { mergeSyncedPrefs } from '#prefs/prefsSlice';
 import { CalculatorAmountInput } from './CalculatorAmountInput';
 import type { CalculatorAmountInputProps } from './CalculatorAmountInput';
 
-function setup(prefs: Parameters<typeof mergeSyncedPrefs>[0] = {}) {
+function setup(
+  prefs: Parameters<typeof mergeSyncedPrefs>[0] = {},
+  props: Partial<CalculatorAmountInputProps> = {},
+) {
   const store = createTestAppStore();
   store.dispatch(mergeSyncedPrefs(prefs));
   render(
     <TestProviders store={store}>
-      <CalculatorAmountInput value={0} autoFocus />
+      <CalculatorAmountInput value={0} autoFocus {...props} />
     </TestProviders>,
   );
   const input = screen.getByTestId<HTMLInputElement>('amount-input');
   const press = (keys: string) => {
     for (const key of keys) {
       const name = key === '<' ? '⌫' : key === '*' ? '×' : key;
-      fireEvent.click(screen.getByText(name));
+      fireEvent.click(screen.getByRole('button', { name }));
     }
   };
   return { input, press };
@@ -30,10 +33,97 @@ function setup(prefs: Parameters<typeof mergeSyncedPrefs>[0] = {}) {
 describe('CalculatorAmountInput', () => {
   it('enters amounts cents-first but leaves a multiplier as typed', () => {
     const { input, press } = setup();
-    press('123+2.5*2');
+    press('123+25*2');
     expect(input).toHaveValue('1.23+0.25*2');
     press('=');
     expect(input).toHaveValue('1.73');
+  });
+
+  it('takes the digits before the decimal key as whole units', () => {
+    const { input, press } = setup();
+    press('12.');
+    expect(input).toHaveValue('12.00');
+    press('5');
+    expect(input).toHaveValue('12.50');
+    press('+.5=');
+    expect(input).toHaveValue('13.00');
+  });
+
+  it('fills in from the cents again once the edit has ended', () => {
+    const { input, press } = setup();
+    press('12.5');
+    fireEvent.click(screen.getByText('Apply'));
+    input.focus();
+    input.setSelectionRange(5, 5);
+    press('7');
+    expect(input).toHaveValue('125.07');
+  });
+
+  it('stops at two decimals after the decimal key', () => {
+    const { input, press } = setup();
+    press('12.345.');
+    expect(input).toHaveValue('12.34');
+  });
+
+  it('backspaces decimals to zero, then the whole units', () => {
+    const { input, press } = setup();
+    press('12.34<');
+    expect(input).toHaveValue('12.30');
+    press('<<');
+    expect(input).toHaveValue('12.00');
+    press('<');
+    expect(input).toHaveValue('1.00');
+  });
+
+  it('puts an operator typed in front of the decimals after the amount', () => {
+    const { input, press } = setup();
+    press('12.<<');
+    expect(input).toHaveValue('1.00');
+    press('+5');
+    expect(input).toHaveValue('1.00+0.05');
+  });
+
+  it('types over a decimal the caret is in front of', () => {
+    const { input, press } = setup();
+    press('12300');
+    input.setSelectionRange(4, 4);
+    press('5');
+    expect(input).toHaveValue('123.50');
+    input.setSelectionRange(1, 1);
+    press('9');
+    expect(input).toHaveValue('1,923.50');
+  });
+
+  it('keeps a typed minus from turning an expense into income', () => {
+    const onEnter = vi.fn();
+    const { input, press } = setup({}, { negate: true, onEnter });
+    press('-123');
+    expect(input).toHaveValue('1.23');
+    expect(screen.getByTestId('amount-sign')).toHaveTextContent('-');
+    fireEvent.click(screen.getByText('Apply'));
+    expect(onEnter).toHaveBeenCalledWith(-1.23);
+  });
+
+  it('makes an expense income with a typed plus', () => {
+    const onEnter = vi.fn();
+    const { input, press } = setup({}, { negate: true, onEnter });
+    press('123');
+    input.setSelectionRange(0, 0);
+    press('+');
+    expect(input).toHaveValue('1.23');
+    expect(screen.queryByTestId('amount-sign')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Apply'));
+    expect(onEnter).toHaveBeenCalledWith(1.23);
+  });
+
+  it('shows the sign of an expense in front of the amount', () => {
+    render(
+      <TestProviders store={createTestAppStore()}>
+        <CalculatorAmountInput value={-12.5} negate />
+      </TestProviders>,
+    );
+    expect(screen.getByTestId('amount-input')).toHaveValue('12.50');
+    expect(screen.getByTestId('amount-sign')).toHaveTextContent('-');
   });
 
   it('backspaces one digit at a time down to empty', () => {
@@ -106,6 +196,65 @@ describe('CalculatorAmountInput', () => {
     fireEvent.click(screen.getByText('Apply'));
     expect(onChange).not.toHaveBeenCalled();
     expect(onEnter).toHaveBeenCalledWith(0);
+  });
+
+  it('throws away an edit that was not applied when asked to', () => {
+    const onChange = vi.fn();
+    render(
+      <TestProviders store={createTestAppStore()}>
+        <CalculatorAmountInput
+          value={12.5}
+          autoFocus
+          discardOnBlur
+          onChange={onChange}
+        />
+        <button>Close</button>
+      </TestProviders>,
+    );
+    const input = screen.getByTestId('amount-input');
+    fireEvent.click(screen.getByText('5'));
+    expect(input).toHaveValue('125.05');
+    fireEvent.blur(input, { relatedTarget: screen.getByText('Close') });
+    expect(onChange).not.toHaveBeenCalled();
+    expect(input).toHaveValue('12.50');
+
+    input.focus();
+    fireEvent.click(screen.getByText('5'));
+    fireEvent.click(screen.getByText('Apply'));
+    expect(onChange).toHaveBeenCalledWith(125.05);
+  });
+
+  describe('with a space-comma number format', () => {
+    beforeEach(() => {
+      setNumberFormat({ format: 'space-comma', hideFraction: false });
+    });
+    afterEach(() => {
+      setNumberFormat({ format: 'comma-dot', hideFraction: false });
+    });
+
+    it('leaves out the spaces between thousands', () => {
+      const store = createTestAppStore();
+      store.dispatch(mergeSyncedPrefs({ numberFormat: 'space-comma' }));
+      render(
+        <TestProviders store={store}>
+          <CalculatorAmountInput value={1234.56} autoFocus />
+        </TestProviders>,
+      );
+      const input = screen.getByTestId('amount-input');
+      expect(input).toHaveValue('1234,56');
+      fireEvent.click(screen.getByText('7'));
+      expect(input).toHaveValue('12345,67');
+      fireEvent.click(screen.getByText('='));
+      expect(input).toHaveValue('12345,67');
+    });
+
+    it('has a decimal key that matches the number format', () => {
+      const { input, press } = setup({ numberFormat: 'space-comma' });
+      expect(input).toHaveAttribute('placeholder', '0,00');
+      expect(screen.queryByText('.')).not.toBeInTheDocument();
+      press('100*2,5=');
+      expect(input).toHaveValue('2,50');
+    });
   });
 });
 

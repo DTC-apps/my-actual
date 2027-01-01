@@ -1,9 +1,7 @@
 import { generateAccount } from '@actual-app/core/mocks';
 import { initServer } from '@actual-app/core/platform/client/connection';
-import type {
-  AccountEntity,
-  TransactionEntity,
-} from '@actual-app/core/types/models';
+import type { Handlers } from '@actual-app/core/types/handlers';
+import type { AccountEntity } from '@actual-app/core/types/models';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
@@ -40,10 +38,7 @@ function makeAccount(
     : account;
 }
 
-type BatchUpdate = {
-  added?: TransactionEntity[];
-  updated?: Array<Partial<TransactionEntity>>;
-};
+type BatchUpdate = Parameters<Handlers['transactions-batch-update']>[0];
 
 function renderModal(
   accounts: AccountEntity[],

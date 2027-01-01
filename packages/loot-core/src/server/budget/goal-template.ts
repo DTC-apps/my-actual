@@ -3,7 +3,6 @@ import { aqlQuery } from '#server/aql';
 import * as db from '#server/db';
 import * as sheet from '#server/sheet';
 import { batchMessages } from '#server/sync';
-// @ts-strict-ignore
 import * as monthUtils from '#shared/months';
 import { q } from '#shared/query';
 import { isTemplateExpired } from '#shared/templates';
@@ -14,7 +13,6 @@ import type { Template } from '#types/models/templates';
 import { getSheetValue, isTrackingBudget, setBudget, setGoal } from './actions';
 import { CategoryTemplateContext } from './category-template-context';
 import { tombstoneOrphanCleanupGroups } from './cleanup-groups';
-import { checkTemplateNotes, storeNoteTemplates } from './template-notes';
 import type { TemplateNotification } from './template-notification';
 
 export function distributeRemainder(
@@ -40,15 +38,17 @@ export function distributeRemainder(
 
 export async function storeTemplates({
   categoriesWithTemplates,
-  source,
+  settings,
   month,
+  sweepCleanupGroups = true,
 }: {
   categoriesWithTemplates: {
     id: string;
     templates: Template[];
     cleanup?: CleanupTemplate[];
   }[];
-  source: 'notes' | 'ui';
+  settings?: CategoryEntity['template_settings'];
+  sweepCleanupGroups?: boolean;
   /** Also record each category's goal for this month, without budgeting it */
   month?: string;
 }): Promise<void> {
@@ -59,8 +59,10 @@ export async function storeTemplates({
       const update: Record<string, unknown> = {
         id,
         goal_def: goalDefs,
-        template_settings: { source },
       };
+      if (settings) {
+        update.template_settings = settings;
+      }
       if (cleanup !== undefined) {
         update.cleanup_def =
           cleanup.length > 0 ? JSON.stringify(cleanup) : null;
@@ -69,7 +71,7 @@ export async function storeTemplates({
       await db.updateWithSchema('categories', update);
     }
   });
-  if (touchedCleanup) {
+  if (touchedCleanup && sweepCleanupGroups) {
     await tombstoneOrphanCleanupGroups();
   }
   if (month) {
@@ -96,7 +98,6 @@ export async function applyTemplate({
 }: {
   month: string;
 }): Promise<TemplateNotification> {
-  await storeNoteTemplates();
   const categoryTemplates = await getTemplates();
   const ret = await processTemplate(month, false, categoryTemplates, []);
   return ret;
@@ -107,7 +108,6 @@ export async function overwriteTemplate({
 }: {
   month: string;
 }): Promise<TemplateNotification> {
-  await storeNoteTemplates();
   const categoryTemplates = await getTemplates();
   const ret = await processTemplate(month, true, categoryTemplates, []);
   return ret;
@@ -125,7 +125,6 @@ export async function applyMultipleCategoryTemplates({
       .filter({ id: { $oneof: categoryIds } })
       .select('*'),
   );
-  await storeNoteTemplates();
   const categoryTemplates = await getTemplates(c => categoryIds.includes(c.id));
   const ret = await processTemplate(
     month,
@@ -146,7 +145,6 @@ export async function applySingleCategoryTemplate({
   const { data: categoryData }: { data: CategoryEntity[] } = await aqlQuery(
     q('categories').filter({ id: category }).select('*'),
   );
-  await storeNoteTemplates();
   const categoryTemplates = await getTemplates(c => c.id === category);
   const ret = await processTemplate(
     month,
@@ -157,8 +155,28 @@ export async function applySingleCategoryTemplate({
   return ret;
 }
 
-export function runCheckTemplates() {
-  return checkTemplateNotes();
+export async function checkStoredTemplates(): Promise<string[]> {
+  const { data: categories }: { data: CategoryEntity[] } = await aqlQuery(
+    q('categories')
+      .filter({ goal_def: { $ne: null } })
+      .select('*'),
+  );
+  const errors: string[] = [];
+  for (const category of categories) {
+    if (category.template_settings?.source !== 'ui' || !category.goal_def) {
+      continue;
+    }
+    const templates: Template[] = JSON.parse(category.goal_def);
+    try {
+      await CategoryTemplateContext.checkByAndSchedule(templates);
+      await CategoryTemplateContext.checkPercentage(templates);
+    } catch (e) {
+      errors.push(
+        `${category.name}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+  return errors;
 }
 
 // Income categories only take templates in tracking budgets
@@ -329,7 +347,10 @@ async function computeTemplates(
         templateContext.getPriorities().forEach(p => prioritiesSet.add(p));
         templateContexts.push(templateContext);
       } catch (e) {
-        errors.push({ category, message: e.message });
+        errors.push({
+          category,
+          message: e instanceof Error ? e.message : String(e),
+        });
       }
 
       // do a reset of the goals that are orphaned
@@ -346,7 +367,7 @@ async function computeTemplates(
     return { contexts: templateContexts, errors, orphanGoals, warnings };
   }
 
-  const priorities = new Int32Array([...prioritiesSet]).sort((a, b) => a - b);
+  const priorities = new Int32Array(prioritiesSet).sort((a, b) => a - b);
   // run each priority level
   for (const priority of priorities) {
     const availStart = availBudget;
@@ -360,7 +381,10 @@ async function computeTemplates(
         availBudget -= budget;
       } catch (e) {
         if (!collectRunErrors) throw e;
-        errors.push({ category: templateContext.category, message: e.message });
+        errors.push({
+          category: templateContext.category,
+          message: e instanceof Error ? e.message : String(e),
+        });
       }
     }
   }

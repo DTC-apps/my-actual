@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react';
 import type { ComponentPropsWithoutRef } from 'react';
 import { GridListItem } from 'react-aria-components';
+import { useTranslation } from 'react-i18next';
 
 import { Button } from '@actual-app/components/button';
 import { Card } from '@actual-app/components/card';
@@ -19,14 +20,17 @@ import type {
 import { css } from '@emotion/css';
 import { AutoTextSize } from 'auto-text-size';
 
+import { useBudgetNote } from '#components/mobile/budget/BudgetNotesProvider';
 import { PrivacyFilter } from '#components/PrivacyFilter';
 import { CellValue } from '#components/spreadsheet/CellValue';
 import { useFormat } from '#hooks/useFormat';
 import { useSyncedPref } from '#hooks/useSyncedPref';
 import { envelopeBudget, trackingBudget } from '#spreadsheet/bindings';
 
+import { BudgetNoteIcon } from './BudgetNoteIcon';
 import { getColumnWidth, ROW_HEIGHT } from './BudgetTable';
 import { ExpenseCategoryList } from './ExpenseCategoryList';
+import { GroupBudgetCell } from './GroupBudgetCell';
 
 type ExpenseGroupListItemProps = ComponentPropsWithoutRef<
   typeof GridListItem<CategoryGroupEntity>
@@ -96,6 +100,7 @@ export function ExpenseGroupListItem({
           isCollapsed={isCollapsed}
           onToggleCollapse={onToggleCollapse}
           isHidden={isHidden}
+          onBudgetAction={onBudgetAction}
         />
 
         <ExpenseCategoryList
@@ -122,6 +127,7 @@ type ExpenseGroupHeaderProps = {
   show3Columns: boolean;
   showBudgetedColumn: boolean;
   isHidden: boolean;
+  onBudgetAction?: ExpenseGroupListItemProps['onBudgetAction'];
 };
 
 export function ExpenseGroupHeader({
@@ -133,6 +139,7 @@ export function ExpenseGroupHeader({
   isCollapsed,
   onToggleCollapse,
   isHidden,
+  onBudgetAction,
 }: ExpenseGroupHeaderProps) {
   return (
     <View
@@ -162,8 +169,10 @@ export function ExpenseGroupHeader({
       />
       <ExpenseGroupCells
         group={categoryGroup}
+        month={month}
         show3Columns={show3Columns}
         showBudgetedColumn={showBudgetedColumn}
+        onBudgetAction={onBudgetAction}
       />
     </View>
   );
@@ -184,6 +193,9 @@ function ExpenseGroupName({
   onToggleCollapse,
   show3Columns,
 }: ExpenseGroupNameProps) {
+  const { t } = useTranslation();
+  const notes = useBudgetNote(group.id);
+  const hasNotes = Boolean(notes?.trim());
   const sidebarColumnWidth = getColumnWidth({
     show3Columns,
     isSidebar: true,
@@ -234,9 +246,15 @@ function ExpenseGroupName({
       <Button
         variant="bare"
         style={{
-          maxWidth: sidebarColumnWidth,
+          width: sidebarColumnWidth,
+          justifyContent: 'flex-start',
         }}
         onPress={() => onEditCategoryGroup(group.id)}
+        aria-label={
+          hasNotes
+            ? t('{{categoryName}} (has notes)', { categoryName: group.name })
+            : group.name
+        }
       >
         <View
           style={{
@@ -249,6 +267,8 @@ function ExpenseGroupName({
             style={{
               ...styles.lineClamp(2),
               width: sidebarColumnWidth,
+              minWidth: 0,
+              flexShrink: 1,
               textAlign: 'left',
               ...styles.smallText,
               fontWeight: '500',
@@ -257,6 +277,7 @@ function ExpenseGroupName({
           >
             {group.name}
           </Text>
+          {hasNotes && <BudgetNoteIcon marginLeft={3} />}
           <SvgCheveronRight
             style={{ flexShrink: 0, color: theme.tableTextSubdued }}
             width={14}
@@ -270,14 +291,18 @@ function ExpenseGroupName({
 
 type ExpenseGroupCellsProps = {
   group: CategoryGroupEntity;
+  month: string;
   show3Columns: boolean;
   showBudgetedColumn: boolean;
+  onBudgetAction?: ExpenseGroupListItemProps['onBudgetAction'];
 };
 
 function ExpenseGroupCells({
   group,
+  month,
   show3Columns,
   showBudgetedColumn,
+  onBudgetAction,
 }: ExpenseGroupCellsProps) {
   const [budgetType = 'envelope'] = useSyncedPref('budgetType');
   const format = useFormat();
@@ -320,29 +345,44 @@ function ExpenseGroupCells({
       <View
         style={{
           ...(!show3Columns && !showBudgetedColumn && { display: 'none' }),
+          ...(onBudgetAction &&
+            !group.hidden && {
+              width: columnWidth,
+              alignItems: 'flex-end',
+            }),
         }}
       >
-        <CellValue<'envelope-budget' | 'tracking-budget', 'group-budget'>
-          binding={budgeted}
-          type="financial"
-        >
-          {({ type, value }) => (
-            <View>
-              <PrivacyFilter>
-                <AutoTextSize
-                  key={value}
-                  as={Text}
-                  minFontSizePx={6}
-                  maxFontSizePx={12}
-                  mode="oneline"
-                  style={amountStyle}
-                >
-                  {format(value, type)}
-                </AutoTextSize>
-              </PrivacyFilter>
-            </View>
-          )}
-        </CellValue>
+        {onBudgetAction && !group.hidden ? (
+          <GroupBudgetCell
+            binding={budgeted}
+            group={group}
+            month={month}
+            columnWidth={columnWidth}
+            onBudgetAction={onBudgetAction}
+          />
+        ) : (
+          <CellValue<'envelope-budget' | 'tracking-budget', 'group-budget'>
+            binding={budgeted}
+            type="financial"
+          >
+            {({ type, value }) => (
+              <View>
+                <PrivacyFilter>
+                  <AutoTextSize
+                    key={value}
+                    as={Text}
+                    minFontSizePx={6}
+                    maxFontSizePx={12}
+                    mode="oneline"
+                    style={amountStyle}
+                  >
+                    {format(value, type)}
+                  </AutoTextSize>
+                </PrivacyFilter>
+              </View>
+            )}
+          </CellValue>
+        )}
       </View>
       <View
         style={{

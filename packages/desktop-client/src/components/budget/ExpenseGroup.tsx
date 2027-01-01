@@ -1,4 +1,3 @@
-// @ts-strict-ignore
 import React from 'react';
 import type { ComponentProps } from 'react';
 
@@ -22,6 +21,7 @@ import { RenderMonths } from './RenderMonths';
 import { SidebarGroup } from './SidebarGroup';
 
 import { useBudgetComponents } from '.';
+import type { CategoryGroupMonthProps } from '.';
 
 type ExpenseGroupProps = {
   group: ComponentProps<typeof SidebarGroup>['group'];
@@ -42,6 +42,7 @@ type ExpenseGroupProps = {
   onReorderCategory: OnDropCallback;
   onToggleCollapse?: ComponentProps<typeof SidebarGroup>['onToggleCollapse'];
   onShowNewCategory?: ComponentProps<typeof SidebarGroup>['onShowNewCategory'];
+  onBudgetAction?: CategoryGroupMonthProps['onBudgetAction'];
 };
 
 export function ExpenseGroup({
@@ -59,6 +60,7 @@ export function ExpenseGroup({
   onReorderCategory,
   onToggleCollapse,
   onShowNewCategory,
+  onBudgetAction,
 }: ExpenseGroupProps) {
   const dragging = dragState && dragState.item === group;
 
@@ -82,7 +84,7 @@ export function ExpenseGroup({
     onDrop: onReorderCategory,
     onLongHover: () => {
       if (collapsed) {
-        onToggleCollapse(group.id);
+        onToggleCollapse?.(group.id);
       }
     },
   });
@@ -107,7 +109,7 @@ export function ExpenseGroup({
             right: 0,
             height: collapsed
               ? ROW_HEIGHT - 1
-              : (1 + group.categories.length) * (ROW_HEIGHT - 1) + 1,
+              : (1 + (group.categories?.length ?? 0)) * (ROW_HEIGHT - 1) + 1,
             zIndex: 10000,
           }}
         >
@@ -128,12 +130,12 @@ export function ExpenseGroup({
         <SidebarGroup
           innerRef={handleDragRef}
           group={group}
-          editing={
+          editing={Boolean(
             editingCell &&
             editingCell.cell === 'name' &&
-            editingCell.id === group.id
-          }
-          dragPreview={dragging && dragState.preview}
+            editingCell.id === group.id,
+          )}
+          dragPreview={Boolean(dragging && dragState?.preview)}
           collapsed={collapsed}
           onToggleCollapse={onToggleCollapse}
           onEdit={onEditName}
@@ -144,7 +146,13 @@ export function ExpenseGroup({
           onShowNewCategory={onShowNewCategory}
         />
         <RenderMonths>
-          {({ month }) => <MonthComponent month={month} group={group} />}
+          {({ month }) => (
+            <MonthComponent
+              month={month}
+              group={group}
+              onBudgetAction={onBudgetAction}
+            />
+          )}
         </RenderMonths>
       </View>
     </Row>
