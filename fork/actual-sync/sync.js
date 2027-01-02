@@ -15,6 +15,11 @@ const IMPORT_TAG_PATTERN = new RegExp(`(?<!#)${IMPORT_TAG}(?=[\\s#]|$)`);
 
 const REQUIRED_ENV = ['ACTUAL_SERVER_URL', 'ACTUAL_PASSWORD', 'ACTUAL_SYNC_ID'];
 
+// The server drops connections idle for 5 seconds, and a slow account can keep
+// the script busy past that, so the next request goes out on a dead connection.
+// Waiting longer than that before the retry makes it open a fresh one.
+const RETRY_DELAY_MS = 10_000;
+
 // Set by every step that fails, so cron/systemd sees a non-zero exit code
 // instead of a run that looks successful.
 let hasFailures = false;
@@ -60,6 +65,19 @@ async function tagNewTransactions(ids) {
   console.log(`Tagged ${taggedCount} new transaction(s) with ${IMPORT_TAG}.`);
 }
 
+// Retrying can't duplicate transactions: the sync skips ones already imported.
+async function runBankSyncWithRetry(account) {
+  try {
+    return await api.runBankSync({ accountId: account.id });
+  } catch (err) {
+    console.error(
+      `Sync of ${account.name} failed (${err.message}), retrying once...`,
+    );
+    await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
+    return api.runBankSync({ accountId: account.id });
+  }
+}
+
 async function run() {
   const missingEnv = REQUIRED_ENV.filter(name => !process.env[name]);
   if (missingEnv.length > 0) {
@@ -89,7 +107,7 @@ async function run() {
   for (const account of accounts) {
     try {
       console.log(`Syncing ${account.name}...`);
-      const result = await api.runBankSync({ accountId: account.id });
+      const result = await runBankSyncWithRetry(account);
       for (const id of result?.newTransactions ?? []) {
         newTransactionIds.push(id);
       }

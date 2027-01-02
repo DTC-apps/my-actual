@@ -94,8 +94,11 @@ sudo -iu actualsync
 
    - `Unable to decrypt file with this password` usually means old variables
      are still set in the shell. See the `.env` section above.
-   - `Failed to sync <account>` usually means that account's bank link
-     expired. Re-link it in Actual.
+   - `Sync of <account> failed (...), retrying once...` followed by nothing
+     else for that account means the retry worked. The first try can fail with
+     `network-failure` when the connection to the server dropped.
+   - `Failed to sync <account>` means the retry failed too. It usually means
+     that account's bank link expired. Re-link it in Actual.
 
 6. Leave the `actualsync` user:
 
